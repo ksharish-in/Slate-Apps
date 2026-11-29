@@ -26,6 +26,26 @@ export interface SupabaseConfigStatus {
 }
 
 const PLACEHOLDER_RE = /(your-project-ref|replace_with|placeholder|example\.com|MY_)/i;
+const SUPABASE_JWT_RE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+function readJwtRole(token: string): string | null {
+  if (!SUPABASE_JWT_RE.test(token)) {
+    return null;
+  }
+  try {
+    const payloadSegment = token.split('.')[1];
+    if (!payloadSegment) return null;
+    const base64 = payloadSegment.replace(/-/g, '+').replace(/_/g, '/');
+    const decoded =
+      typeof Buffer !== 'undefined'
+        ? Buffer.from(base64, 'base64').toString('utf8')
+        : atob(base64);
+    const parsed = JSON.parse(decoded) as { role?: unknown };
+    return typeof parsed.role === 'string' ? parsed.role : null;
+  } catch {
+    return null;
+  }
+}
 
 const supabaseUrlSchema = z
   .string()
@@ -53,12 +73,12 @@ const publishableKeySchema = z
   .trim()
   .min(1, 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY is required.')
   .refine(
-    (val) => !val.startsWith('sb_secret_'),
+    (val) => !val.startsWith('sb_secret_') && readJwtRole(val) !== 'service_role',
     'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY must never hold a secret key (sb_secret_*).',
   )
   .refine(
-    (val) => val.startsWith('sb_publishable_'),
-    'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY must use the current Supabase publishable key format (sb_publishable_*).',
+    (val) => val.startsWith('sb_publishable_') || SUPABASE_JWT_RE.test(val),
+    'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY must use the current Supabase publishable key format (sb_publishable_*) or valid Supabase anon key.',
   )
   .refine(
     (val) => !PLACEHOLDER_RE.test(val),
@@ -70,12 +90,12 @@ const secretKeySchema = z
   .trim()
   .min(1, 'SUPABASE_SECRET_KEY is required for server-side admin operations.')
   .refine(
-    (val) => !val.startsWith('sb_publishable_'),
+    (val) => !val.startsWith('sb_publishable_') && readJwtRole(val) !== 'anon',
     'SUPABASE_SECRET_KEY must not be set to a publishable key.',
   )
   .refine(
-    (val) => val.startsWith('sb_secret_'),
-    'SUPABASE_SECRET_KEY must use the current Supabase secret key format (sb_secret_*).',
+    (val) => val.startsWith('sb_secret_') || SUPABASE_JWT_RE.test(val),
+    'SUPABASE_SECRET_KEY must use the current Supabase secret key format (sb_secret_*) or valid Supabase service_role key.',
   )
   .refine(
     (val) => !PLACEHOLDER_RE.test(val),
@@ -86,23 +106,47 @@ export type EnvRecord = Record<string, string | undefined>;
 
 function readRuntimeEnv(overrideEnv?: EnvRecord): EnvRecord {
   if (overrideEnv) {
-    return overrideEnv;
+    return {
+      NEXT_PUBLIC_SUPABASE_URL:
+        overrideEnv.NEXT_PUBLIC_SUPABASE_URL ??
+        overrideEnv.SUPABASE_URL ??
+        overrideEnv.VITE_SUPABASE_URL,
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:
+        overrideEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
+        overrideEnv.SUPABASE_PUBLISHABLE_KEY ??
+        overrideEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
+        overrideEnv.SUPABASE_ANON_KEY ??
+        overrideEnv.VITE_SUPABASE_PUBLISHABLE_KEY ??
+        overrideEnv.VITE_SUPABASE_ANON_KEY,
+      SUPABASE_SECRET_KEY:
+        overrideEnv.SUPABASE_SECRET_KEY ?? overrideEnv.SUPABASE_SERVICE_ROLE_KEY,
+    };
   }
 
   const fromProcess: EnvRecord =
     typeof process !== 'undefined' && process.env ? process.env : {};
 
-  // Support Vite browser builds where NEXT_PUBLIC_* is exposed via import.meta.env
+  // Support Vite browser builds where NEXT_PUBLIC_* / VITE_* is exposed via import.meta.env
   const viteMeta = (import.meta as unknown as { env?: EnvRecord })?.env ?? {};
 
   return {
     NEXT_PUBLIC_SUPABASE_URL:
-      fromProcess.NEXT_PUBLIC_SUPABASE_URL ?? viteMeta.NEXT_PUBLIC_SUPABASE_URL,
+      fromProcess.NEXT_PUBLIC_SUPABASE_URL ??
+      fromProcess.SUPABASE_URL ??
+      viteMeta.NEXT_PUBLIC_SUPABASE_URL ??
+      viteMeta.VITE_SUPABASE_URL,
     NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:
       fromProcess.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
-      viteMeta.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+      fromProcess.SUPABASE_PUBLISHABLE_KEY ??
+      fromProcess.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
+      fromProcess.SUPABASE_ANON_KEY ??
+      viteMeta.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
+      viteMeta.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
+      viteMeta.VITE_SUPABASE_PUBLISHABLE_KEY ??
+      viteMeta.VITE_SUPABASE_ANON_KEY,
     // Secret key is strictly read from Node/server process.env only.
-    SUPABASE_SECRET_KEY: fromProcess.SUPABASE_SECRET_KEY,
+    SUPABASE_SECRET_KEY:
+      fromProcess.SUPABASE_SECRET_KEY ?? fromProcess.SUPABASE_SERVICE_ROLE_KEY,
   };
 }
 
