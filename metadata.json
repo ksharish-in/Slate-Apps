@@ -1,0 +1,6 @@
+{
+  "name": "Slate AI",
+  "description": "Slate AI — Unified Multi-Tenant Intelligence Platform integrating Vault, Scout, Signal, Pulse, Flow, and Verify.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

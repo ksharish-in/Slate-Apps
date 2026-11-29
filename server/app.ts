@@ -1,0 +1,1280 @@
+/**
+ * Express API router for Slate AI Authentication, Onboarding, and Workspace Management.
+ *
+ * Security invariants:
+ * - Zero localStorage auth substitutes or mock logins.
+ * - All sessions verified server-side via Supabase Auth (`getUser()`).
+ * - Organization/workspace permissions enforced server-side AND in PostgreSQL RLS/RPCs.
+ * - Never trusts user IDs, organization IDs, or role values from browser payloads.
+ */
+
+import crypto from 'node:crypto';
+import express, { type Express, type Request, type Response } from 'express';
+import { z } from 'zod';
+import {
+  requireAuthenticatedUser,
+  requireOrganizationAccess,
+  requireOrganizationPermission,
+} from '../lib/supabase/auth';
+import { getPublicSupabaseEnv, getSupabaseConfigStatus } from '../lib/supabase/env';
+import { SupabaseFoundationError, normalizeSupabaseError } from '../lib/supabase/errors';
+import { checkSupabaseHealth } from '../lib/supabase/health';
+import {
+  acceptInvitationSchema,
+  createInvitationSchema,
+  createWorkspaceSchema,
+  forgotPasswordSchema,
+  loginSchema,
+  manageWorkspaceMemberSchema,
+  onboardingSchema,
+  renameWorkspaceSchema,
+  resendVerificationSchema,
+  resetPasswordSchema,
+  signupSchema,
+  switchContextSchema,
+  updateOrgMemberRoleSchema,
+} from '../lib/supabase/schemas';
+import { sanitizeInternalRedirect, slugifyName } from '../lib/supabase/slug';
+import {
+  assertValidUuid,
+  createSupabaseForExpress,
+  csrfOriginGuard,
+  isGoogleOAuthConfigured,
+  requireSupabaseConfigured,
+  resolveAppOrigin,
+  sendApiError,
+} from './middleware';
+import { registerAgentRoutes } from './agent-routes';
+import { registerAiRoutes } from './ai-routes';
+import { registerBillingRoutes } from './billing-routes';
+import { registerFlowRoutes } from './flow-routes';
+import { registerOrgAdminRoutes } from './org-admin-routes';
+import { registerPlatformAdminRoutes } from './platform-admin-routes';
+import { registerPulseRoutes } from './pulse-routes';
+import { registerScoutRoutes } from './scout-routes';
+import { registerSignalRoutes } from './signal-routes';
+import { registerVaultRoutes } from './vault-routes';
+import { registerVerifyRoutes } from './verify-routes';
+import { loadCommandCenterData, searchWorkspaceRecords } from './command-center';
+import {
+  buildReviewSessionBootstrap,
+  getReviewAccessStatus,
+  registerReviewModeRoutes,
+  verifyReviewBearerToken,
+} from './review-mode';
+import { buildOrganizationOverview, buildSessionBootstrap } from './session-context';
+
+const approvalDecisionSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+});
+
+const alertStatusSchema = z.object({
+  status: z.enum(['acknowledged', 'resolved']),
+});
+
+const createTaskSchema = z.object({
+  workspaceId: z.string().uuid(),
+  title: z.string().trim().min(2, 'Task title is required.').max(180),
+  module: z.enum(['core', 'vault', 'scout', 'signal', 'pulse', 'flow', 'verify']).default('core'),
+  priority: z.enum(['high', 'medium', 'low']).default('medium'),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+});
+
+const updateTaskSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'completed']),
+});
+
+const themePreferenceSchema = z.object({
+  theme: z.enum(['light', 'dark', 'system']),
+});
+
+const demoDataSeedSchema = z.object({
+  workspaceId: z.string().uuid(),
+});
+
+function parseBody<T>(
+  schema: { safeParse: (data: unknown) => { success: true; data: T } | { success: false; error: { issues: Array<{ message: string }> } } },
+  body: unknown,
+): T {
+  const result = schema.safeParse(body);
+  if (!result.success) {
+    const message = result.error.issues.map((i) => i.message).join(' ');
+    throw new SupabaseFoundationError({
+      code: 'VALIDATION_ERROR',
+      message,
+      publicMessage: message,
+    });
+  }
+  return result.data;
+}
+
+export function createApiApp(): Express {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(
+    express.json({
+      limit: '25mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    }),
+  );
+
+  // Baseline security headers
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // Apply CSRF origin check to all mutating /api/* routes EXCEPT payment webhooks
+  // (payment webhooks authenticate via HMAC-SHA256 signature over rawBody, not browser cookies)
+  app.use('/api', (req, res, next) => {
+    if (req.path.startsWith('/billing/webhooks/')) {
+      next();
+      return;
+    }
+    csrfOriginGuard(req, res, next);
+  });
+
+  // Register server-only Screen Review routes (strictly inactive when Supabase is configured;
+  // unauthenticated requests to protected endpoints always pass through and fail closed)
+  registerReviewModeRoutes(app);
+
+  // --------------------------------------------------------------------------
+  // Health Check
+  // --------------------------------------------------------------------------
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const report = await checkSupabaseHealth();
+    res.status(report.status === 'unhealthy' ? 503 : 200).json({
+      ...report,
+      googleOAuthEnabled: isGoogleOAuthConfigured(),
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // Authentication Callback (PKCE OAuth, Email Verification & Password Recovery)
+  // --------------------------------------------------------------------------
+  app.get('/auth/callback', async (req: Request, res: Response) => {
+    const status = getSupabaseConfigStatus();
+    if (!status.publicReady) {
+      res.redirect('/login?error=auth_not_configured');
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : null;
+    const tokenHash = typeof req.query.token_hash === 'string' ? req.query.token_hash : null;
+    const type = typeof req.query.type === 'string' ? req.query.type : null;
+    const nextParam = typeof req.query.next === 'string' ? req.query.next : null;
+    const safeNext = sanitizeInternalRedirect(nextParam, '/command-center');
+
+    try {
+      const supabase = createSupabaseForExpress(req, res);
+
+      if (code) {
+        const { error } = await supabase.auth.exchangeCodeForSession(code);
+        if (error) {
+          res.redirect(`/login?error=${encodeURIComponent('Unable to complete sign-in callback.')}`);
+          return;
+        }
+      } else if (tokenHash && type) {
+        const allowedTypes = new Set(['signup', 'recovery', 'email', 'invite', 'magiclink', 'email_change']);
+        if (!allowedTypes.has(type)) {
+          res.redirect('/login?error=invalid_callback_type');
+          return;
+        }
+        const { error } = await supabase.auth.verifyOtp({
+          token_hash: tokenHash,
+          type: type as 'signup' | 'recovery' | 'email' | 'invite' | 'magiclink' | 'email_change',
+        });
+        if (error) {
+          res.redirect(`/login?error=${encodeURIComponent('Verification link is invalid or expired.')}`);
+          return;
+        }
+      } else {
+        res.redirect('/login?error=missing_auth_code');
+        return;
+      }
+
+      if (type === 'recovery' || safeNext === '/reset-password') {
+        res.redirect('/reset-password');
+        return;
+      }
+
+      // Check if user needs onboarding before sending to command center (preserve invite redirects)
+      if (safeNext.startsWith('/invite/')) {
+        res.redirect(safeNext);
+        return;
+      }
+
+      const session = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      if (session.authenticated && session.needsOnboarding) {
+        res.redirect('/onboarding');
+        return;
+      }
+
+      res.redirect(safeNext);
+    } catch {
+      res.redirect('/login?error=callback_failed');
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Session Bootstrap
+  // --------------------------------------------------------------------------
+  app.get('/api/auth/session', async (req: Request, res: Response) => {
+    const configStatus = getSupabaseConfigStatus();
+    if (!configStatus.publicReady) {
+      const reviewPrincipal = verifyReviewBearerToken(req);
+      if (reviewPrincipal) {
+        res.status(200).json(buildReviewSessionBootstrap(reviewPrincipal));
+        return;
+      }
+
+      res.status(200).json({
+        authenticated: false,
+        configured: false,
+        googleOAuthEnabled: isGoogleOAuthConfigured(),
+        needsOnboarding: false,
+        user: null,
+        organizations: [],
+        activeOrganization: null,
+        workspaces: [],
+        activeWorkspace: null,
+        permissions: [],
+        theme: 'system',
+        platformAdmin: { isPlatformAdmin: false, role: null },
+        reviewAccess: getReviewAccessStatus(false),
+      });
+      return;
+    }
+
+    try {
+      const supabase = createSupabaseForExpress(req, res);
+      const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      res.status(200).json(bootstrap);
+    } catch (err) {
+      sendApiError(res, err);
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // Auth Mutations (Registration, Login, Logout, Verification, Password Reset, Google OAuth)
+  // --------------------------------------------------------------------------
+  app.post('/api/auth/signup', requireSupabaseConfigured, async (req: Request, res: Response) => {
+    try {
+      const input = parseBody(signupSchema, req.body);
+      const supabase = createSupabaseForExpress(req, res);
+      const origin = resolveAppOrigin(req);
+      const nextSafe = sanitizeInternalRedirect(input.next, '/onboarding');
+      const emailRedirectTo = `${origin}/auth/callback?next=${encodeURIComponent(nextSafe)}`;
+
+      const { data, error } = await supabase.auth.signUp({
+        email: input.email,
+        password: input.password,
+        options: {
+          data: { full_name: input.fullName },
+          emailRedirectTo,
+        },
+      });
+
+      if (error) {
+        throw new SupabaseFoundationError({
+          code: error.status === 422 ? 'CONFLICT' : 'VALIDATION_ERROR',
+          message: error.message,
+          publicMessage: error.message,
+        });
+      }
+
+      const requiresEmailVerification = !data.session;
+      const bootstrap = data.session
+        ? await buildSessionBootstrap(supabase, isGoogleOAuthConfigured())
+        : null;
+
+      res.status(201).json({
+        requiresEmailVerification,
+        email: input.email,
+        session: bootstrap,
+      });
+    } catch (err) {
+      sendApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/login', requireSupabaseConfigured, async (req: Request, res: Response) => {
+    try {
+      const input = parseBody(loginSchema, req.body);
+      const supabase = createSupabaseForExpress(req, res);
+
+      const { error } = await supabase.auth.signInWithPassword({
+        email: input.email,
+        password: input.password,
+      });
+
+      if (error) {
+        const isUnconfirmed = /email not confirmed/i.test(error.message);
+        throw new SupabaseFoundationError({
+          code: 'UNAUTHENTICATED',
+          message: error.message,
+          publicMessage: isUnconfirmed
+            ? 'Please verify your email address before signing in.'
+            : 'Invalid email address or password.',
+        });
+      }
+
+      const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      res.status(200).json(bootstrap);
+    } catch (err) {
+      sendApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/logout', requireSupabaseConfigured, async (req: Request, res: Response) => {
+    try {
+      const supabase = createSupabaseForExpress(req, res);
+      await supabase.auth.signOut();
+      res.status(200).json({ ok: true });
+    } catch (err) {
+      sendApiError(res, err);
+    }
+  });
+
+  app.post(
+    '/api/auth/resend-verification',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(resendVerificationSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        const origin = resolveAppOrigin(req);
+
+        const { error } = await supabase.auth.resend({
+          type: 'signup',
+          email: input.email,
+          options: {
+            emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent('/onboarding')}`,
+          },
+        });
+
+        if (error) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            message: error.message,
+            publicMessage: 'Unable to resend verification email right now. Please try again shortly.',
+          });
+        }
+
+        res.status(200).json({
+          ok: true,
+          message: 'If an unverified account exists for this email, a new verification link has been sent.',
+        });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/auth/forgot-password',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(forgotPasswordSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        const origin = resolveAppOrigin(req);
+
+        await supabase.auth.resetPasswordForEmail(input.email, {
+          redirectTo: `${origin}/auth/callback?type=recovery&next=${encodeURIComponent('/reset-password')}`,
+        });
+
+        // Always return generic confirmation to prevent account enumeration
+        res.status(200).json({
+          ok: true,
+          message:
+            'If an account matches that email address, a password reset link has been sent.',
+        });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/auth/reset-password',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(resetPasswordSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        await requireAuthenticatedUser(supabase);
+
+        const { error } = await supabase.auth.updateUser({
+          password: input.password,
+        });
+
+        if (error) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            message: error.message,
+            publicMessage: error.message,
+          });
+        }
+
+        res.status(200).json({ ok: true });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/auth/oauth/google',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isGoogleOAuthConfigured()) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            message: 'Google OAuth is not enabled in environment configuration.',
+            publicMessage: 'Google sign-in is not configured for this environment.',
+          });
+        }
+
+        const nextSafe = sanitizeInternalRedirect(
+          typeof req.body?.next === 'string' ? req.body.next : undefined,
+          '/command-center',
+        );
+        const supabase = createSupabaseForExpress(req, res);
+        const origin = resolveAppOrigin(req);
+        const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent(nextSafe)}`;
+
+        const { data, error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: {
+            redirectTo,
+            skipBrowserRedirect: true,
+          },
+        });
+
+        if (error || !data.url) {
+          throw new SupabaseFoundationError({
+            code: 'CONNECTION_ERROR',
+            message: error?.message ?? 'Failed to initiate Google OAuth.',
+            publicMessage: 'Unable to initiate Google sign-in right now.',
+          });
+        }
+
+        // Verify returned OAuth redirect belongs to the configured Supabase project origin
+        const { url: supabaseUrl } = getPublicSupabaseEnv();
+        if (new URL(data.url).origin !== new URL(supabaseUrl).origin) {
+          throw new SupabaseFoundationError({
+            code: 'FORBIDDEN',
+            message: 'Unexpected OAuth redirect origin.',
+          });
+        }
+
+        res.status(200).json({ url: data.url });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // Organization Onboarding & Context Switching
+  // --------------------------------------------------------------------------
+  app.post(
+    '/api/organizations/onboard',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(onboardingSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        await requireAuthenticatedUser(supabase);
+
+        const candidateSlug =
+          input.slug && input.slug.length >= 3
+            ? input.slug
+            : slugifyName(input.organizationName);
+
+        const workspaceName =
+          input.workspaceName && input.workspaceName.trim().length >= 2
+            ? input.workspaceName.trim()
+            : input.accountType === 'individual'
+              ? 'Personal Workspace'
+              : 'General';
+
+        const { data, error } = await supabase.rpc('create_organization_with_owner', {
+          p_name: input.organizationName,
+          p_slug: candidateSlug,
+          p_account_type: input.accountType,
+          p_workspace_name: workspaceName,
+        });
+
+        if (error || !data?.[0]) {
+          throw normalizeSupabaseError(error ?? new Error('Failed to create organization'));
+        }
+
+        const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        res.status(201).json({
+          created: data[0],
+          session: bootstrap,
+        });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/organizations/switch',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(switchContextSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+
+        // Server-verified membership check (never trusts browser org ID blindly)
+        const access = await requireOrganizationAccess(supabase, {
+          organizationId: input.organizationId,
+        });
+
+        let targetWorkspaceId: string | null = null;
+        if (input.workspaceId) {
+          const { data: ws, error: wsErr } = await supabase
+            .from('workspaces')
+            .select('id')
+            .eq('id', input.workspaceId)
+            .eq('organization_id', access.organization.id)
+            .is('archived_at', null)
+            .maybeSingle();
+
+          if (wsErr) throw normalizeSupabaseError(wsErr);
+          if (!ws) {
+            throw new SupabaseFoundationError({
+              code: 'TENANT_ACCESS_DENIED',
+              message: 'Workspace does not belong to the active organization.',
+            });
+          }
+          targetWorkspaceId = ws.id;
+        } else {
+          const { data: defaultWs } = await supabase
+            .from('workspaces')
+            .select('id')
+            .eq('organization_id', access.organization.id)
+            .is('archived_at', null)
+            .order('is_default', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          targetWorkspaceId = defaultWs?.id ?? null;
+        }
+
+        const { error: prefErr } = await supabase
+          .from('user_preferences')
+          .upsert(
+            {
+              user_id: access.user.id,
+              active_organization_id: access.organization.id,
+              active_workspace_id: targetWorkspaceId,
+            },
+            { onConflict: 'user_id' },
+          );
+
+        if (prefErr) throw normalizeSupabaseError(prefErr);
+
+        const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        res.status(200).json(bootstrap);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // Organization Overview, Member Role Updates & Member Removal
+  // --------------------------------------------------------------------------
+  app.get(
+    '/api/organizations/:orgId/overview',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const supabase = createSupabaseForExpress(req, res);
+        const overview = await buildOrganizationOverview(supabase, orgId);
+        res.status(200).json(overview);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.patch(
+    '/api/organizations/:orgId/members/:userId',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const targetUserId = assertValidUuid(req.params.userId, 'user');
+        const input = parseBody(updateOrgMemberRoleSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+
+        await requireOrganizationAccess(supabase, { organizationId: orgId }, ['owner', 'admin']);
+
+        const { error } = await supabase.rpc('update_organization_member_role', {
+          p_organization_id: orgId,
+          p_target_user_id: targetUserId,
+          p_new_role_key: input.roleKey,
+        });
+
+        if (error) throw normalizeSupabaseError(error);
+
+        const overview = await buildOrganizationOverview(supabase, orgId);
+        res.status(200).json(overview);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/organizations/:orgId/members/:userId',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const targetUserId = assertValidUuid(req.params.userId, 'user');
+        const supabase = createSupabaseForExpress(req, res);
+
+        await requireOrganizationAccess(supabase, { organizationId: orgId });
+
+        const { error } = await supabase.rpc('remove_organization_member', {
+          p_organization_id: orgId,
+          p_target_user_id: targetUserId,
+        });
+
+        if (error) throw normalizeSupabaseError(error);
+
+        const overview = await buildOrganizationOverview(supabase, orgId);
+        res.status(200).json(overview);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // Workspace Management (Create, Rename, Workspace Members)
+  // --------------------------------------------------------------------------
+  app.post(
+    '/api/organizations/:orgId/workspaces',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const input = parseBody(createWorkspaceSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+
+        await requireOrganizationAccess(supabase, { organizationId: orgId }, ['owner', 'admin']);
+
+        const { data, error } = await supabase.rpc('create_org_workspace', {
+          p_organization_id: orgId,
+          p_name: input.name,
+          p_description: input.description ?? null,
+        });
+
+        if (error || !data?.[0]) {
+          throw normalizeSupabaseError(error ?? new Error('Failed to create workspace'));
+        }
+
+        const overview = await buildOrganizationOverview(supabase, orgId);
+        res.status(201).json({ workspace: data[0], overview });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.patch(
+    '/api/workspaces/:workspaceId',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const workspaceId = assertValidUuid(req.params.workspaceId, 'workspace');
+        const input = parseBody(renameWorkspaceSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        await requireAuthenticatedUser(supabase);
+
+        const { data, error } = await supabase.rpc('rename_org_workspace', {
+          p_workspace_id: workspaceId,
+          p_name: input.name,
+          p_description: input.description ?? null,
+        });
+
+        if (error || !data?.[0]) {
+          throw normalizeSupabaseError(error ?? new Error('Failed to rename workspace'));
+        }
+
+        const overview = await buildOrganizationOverview(supabase, data[0].organization_id);
+        res.status(200).json({ workspace: data[0], overview });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/members',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const workspaceId = assertValidUuid(req.params.workspaceId, 'workspace');
+        const input = parseBody(manageWorkspaceMemberSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        await requireAuthenticatedUser(supabase);
+
+        // Derive organization_id authoritatively from the database
+        const { data: ws, error: wsErr } = await supabase
+          .from('workspaces')
+          .select('organization_id')
+          .eq('id', workspaceId)
+          .maybeSingle();
+
+        if (wsErr) throw normalizeSupabaseError(wsErr);
+        if (!ws) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Workspace not found.',
+          });
+        }
+
+        const { error } = await supabase.rpc('manage_workspace_member', {
+          p_workspace_id: workspaceId,
+          p_target_user_id: input.userId,
+          p_role_key: input.roleKey,
+        });
+
+        if (error) throw normalizeSupabaseError(error);
+
+        const overview = await buildOrganizationOverview(supabase, ws.organization_id);
+        res.status(200).json(overview);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/workspaces/:workspaceId/members/:userId',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const workspaceId = assertValidUuid(req.params.workspaceId, 'workspace');
+        const targetUserId = assertValidUuid(req.params.userId, 'user');
+        const supabase = createSupabaseForExpress(req, res);
+        await requireAuthenticatedUser(supabase);
+
+        const { data: ws, error: wsErr } = await supabase
+          .from('workspaces')
+          .select('organization_id')
+          .eq('id', workspaceId)
+          .maybeSingle();
+
+        if (wsErr) throw normalizeSupabaseError(wsErr);
+        if (!ws) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Workspace not found.',
+          });
+        }
+
+        const { error } = await supabase.rpc('remove_workspace_member', {
+          p_workspace_id: workspaceId,
+          p_target_user_id: targetUserId,
+        });
+
+        if (error) throw normalizeSupabaseError(error);
+
+        const overview = await buildOrganizationOverview(supabase, ws.organization_id);
+        res.status(200).json(overview);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // Invitations (Create, Revoke, Preview, Accept)
+  // --------------------------------------------------------------------------
+  app.post(
+    '/api/organizations/:orgId/invitations',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const input = parseBody(createInvitationSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+
+        await requireOrganizationAccess(supabase, { organizationId: orgId }, ['owner', 'admin']);
+
+        const rawToken = crypto.randomBytes(32).toString('hex');
+        const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+        const { data, error } = await supabase.rpc('create_organization_invitation', {
+          p_organization_id: orgId,
+          p_email: input.email,
+          p_role_key: input.roleKey,
+          p_token_hash: tokenHash,
+          p_workspace_id: input.workspaceId ?? null,
+          p_expires_in_hours: 168,
+        });
+
+        if (error || !data?.[0]) {
+          throw normalizeSupabaseError(error ?? new Error('Failed to create invitation'));
+        }
+
+        const origin = resolveAppOrigin(req);
+        const inviteUrl = `${origin}/invite/${rawToken}`;
+        const overview = await buildOrganizationOverview(supabase, orgId);
+
+        res.status(201).json({
+          invitation: data[0],
+          inviteUrl,
+          overview,
+        });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/invitations/:invitationId',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const invitationId = assertValidUuid(req.params.invitationId, 'invitation');
+        const supabase = createSupabaseForExpress(req, res);
+        await requireAuthenticatedUser(supabase);
+
+        const { data: inv, error: invErr } = await supabase
+          .from('invitations')
+          .select('organization_id')
+          .eq('id', invitationId)
+          .maybeSingle();
+
+        if (invErr) throw normalizeSupabaseError(invErr);
+        if (!inv) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Invitation not found.',
+          });
+        }
+
+        const { error } = await supabase.rpc('revoke_organization_invitation', {
+          p_invitation_id: invitationId,
+        });
+
+        if (error) throw normalizeSupabaseError(error);
+
+        const overview = await buildOrganizationOverview(supabase, inv.organization_id);
+        res.status(200).json(overview);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.get(
+    '/api/invitations/preview/:token',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const rawToken = typeof req.params.token === 'string' ? req.params.token.trim() : '';
+        if (rawToken.length < 16 || rawToken.length > 256) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            message: 'Invalid invitation token.',
+            publicMessage: 'This invitation link is invalid.',
+          });
+        }
+
+        const supabase = createSupabaseForExpress(req, res);
+        const { data, error } = await supabase.rpc('get_invitation_preview', {
+          p_raw_token: rawToken,
+        });
+
+        if (error) throw normalizeSupabaseError(error);
+
+        const preview = data?.[0];
+        if (!preview) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Invitation not found.',
+            publicMessage: 'This invitation could not be found or has expired.',
+          });
+        }
+
+        res.status(200).json({ preview });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/invitations/accept',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(acceptInvitationSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        const { user } = await requireAuthenticatedUser(supabase);
+
+        const { data, error } = await supabase.rpc('accept_organization_invitation', {
+          p_raw_token: input.token,
+        });
+
+        if (error || !data?.[0]) {
+          throw normalizeSupabaseError(error ?? new Error('Unable to accept invitation'));
+        }
+
+        const accepted = data[0];
+
+        // Switch active context to the newly joined organization
+        await supabase
+          .from('user_preferences')
+          .upsert(
+            {
+              user_id: user.id,
+              active_organization_id: accepted.organization_id,
+              active_workspace_id: accepted.workspace_id,
+            },
+            { onConflict: 'user_id' },
+          );
+
+        const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        res.status(200).json({ accepted, session: bootstrap });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // Command Center Data, Global Search, Actions, Notifications & Theme
+  // --------------------------------------------------------------------------
+  app.get(
+    '/api/organizations/:orgId/command-center',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const workspaceIdParam =
+          typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
+            ? assertValidUuid(req.query.workspaceId.trim(), 'workspace')
+            : null;
+        const supabase = createSupabaseForExpress(req, res);
+        const payload = await loadCommandCenterData(supabase, orgId, workspaceIdParam);
+        res.status(200).json(payload);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.get(
+    '/api/organizations/:orgId/search',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const query = typeof req.query.q === 'string' ? req.query.q : '';
+        const workspaceIdParam =
+          typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
+            ? assertValidUuid(req.query.workspaceId.trim(), 'workspace')
+            : null;
+        const supabase = createSupabaseForExpress(req, res);
+        const results = await searchWorkspaceRecords(supabase, orgId, query, workspaceIdParam);
+        res.status(200).json({ results });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/organizations/:orgId/approvals/:approvalId/decide',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const approvalId = assertValidUuid(req.params.approvalId, 'approval');
+        const input = parseBody(approvalDecisionSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        const user = await requireOrganizationPermission(supabase, orgId, 'verify.decide');
+
+        const { data, error } = await supabase
+          .from('approval_requests')
+          .update({
+            status: input.decision,
+            decided_by: user.id,
+            decided_at: new Date().toISOString(),
+          })
+          .eq('id', approvalId)
+          .eq('organization_id', orgId)
+          .select('*')
+          .maybeSingle();
+
+        if (error) throw normalizeSupabaseError(error);
+        if (!data) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Approval request not found.',
+          });
+        }
+        res.status(200).json({ approval: data });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/organizations/:orgId/alerts/:alertId/status',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const alertId = assertValidUuid(req.params.alertId, 'alert');
+        const input = parseBody(alertStatusSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        const user = await requireOrganizationPermission(supabase, orgId, 'signal.triage');
+
+        const { data, error } = await supabase
+          .from('priority_alerts')
+          .update({
+            status: input.status,
+            acknowledged_by: user.id,
+            acknowledged_at: new Date().toISOString(),
+          })
+          .eq('id', alertId)
+          .eq('organization_id', orgId)
+          .select('*')
+          .maybeSingle();
+
+        if (error) throw normalizeSupabaseError(error);
+        if (!data) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Priority alert not found.',
+          });
+        }
+        res.status(200).json({ alert: data });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.post(
+    '/api/organizations/:orgId/tasks',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const input = parseBody(createTaskSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        const access = await requireOrganizationAccess(supabase, { organizationId: orgId }, [
+          'owner',
+          'admin',
+          'analyst',
+          'member',
+        ]);
+
+        const { data, error } = await supabase
+          .from('workspace_tasks')
+          .insert({
+            organization_id: orgId,
+            workspace_id: input.workspaceId,
+            title: input.title,
+            module: input.module,
+            priority: input.priority,
+            due_date: input.dueDate ?? null,
+            assignee_name:
+              (access.user.user_metadata?.full_name as string | undefined) ??
+              access.user.email ??
+              'Member',
+            created_by: access.user.id,
+            is_demo: false,
+          })
+          .select('*')
+          .single();
+
+        if (error) throw normalizeSupabaseError(error);
+        res.status(201).json({ task: data });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.patch(
+    '/api/organizations/:orgId/tasks/:taskId',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const taskId = assertValidUuid(req.params.taskId, 'task');
+        const input = parseBody(updateTaskSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        await requireOrganizationAccess(supabase, { organizationId: orgId }, [
+          'owner',
+          'admin',
+          'analyst',
+          'member',
+        ]);
+
+        const { data, error } = await supabase
+          .from('workspace_tasks')
+          .update({ status: input.status })
+          .eq('id', taskId)
+          .eq('organization_id', orgId)
+          .select('*')
+          .maybeSingle();
+
+        if (error) throw normalizeSupabaseError(error);
+        if (!data) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Task not found.',
+          });
+        }
+        res.status(200).json({ task: data });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.patch(
+    '/api/notifications/:notificationId/read',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const notificationId = assertValidUuid(req.params.notificationId, 'notification');
+        const supabase = createSupabaseForExpress(req, res);
+        const { user } = await requireAuthenticatedUser(supabase);
+
+        const { data, error } = await supabase
+          .from('user_notifications')
+          .update({ read_at: new Date().toISOString() })
+          .eq('id', notificationId)
+          .eq('user_id', user.id)
+          .select('*')
+          .maybeSingle();
+
+        if (error) throw normalizeSupabaseError(error);
+        res.status(200).json({ notification: data });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.patch(
+    '/api/preferences/theme',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(themePreferenceSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        const { user } = await requireAuthenticatedUser(supabase);
+
+        const { error } = await supabase
+          .from('user_preferences')
+          .upsert({ user_id: user.id, theme: input.theme }, { onConflict: 'user_id' });
+
+        if (error) throw normalizeSupabaseError(error);
+        res.status(200).json({ theme: input.theme });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  // Development-only demo data seeding & cleanup (strictly gated by NODE_ENV + org.manage)
+  app.post(
+    '/api/organizations/:orgId/demo-data',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        if (process.env.NODE_ENV === 'production') {
+          throw new SupabaseFoundationError({
+            code: 'FORBIDDEN',
+            message: 'Development demo data seeding is disabled in production.',
+            publicMessage: 'Development demo data is disabled in production environments.',
+          });
+        }
+
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const input = parseBody(demoDataSeedSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        await requireOrganizationPermission(supabase, orgId, 'org.manage');
+
+        const { error } = await supabase.rpc('seed_development_demo_data', {
+          p_organization_id: orgId,
+          p_workspace_id: input.workspaceId,
+        });
+        if (error) throw normalizeSupabaseError(error);
+
+        const payload = await loadCommandCenterData(supabase, orgId, input.workspaceId);
+        res.status(201).json(payload);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/organizations/:orgId/demo-data',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = assertValidUuid(req.params.orgId, 'organization');
+        const workspaceIdParam =
+          typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
+            ? assertValidUuid(req.query.workspaceId.trim(), 'workspace')
+            : null;
+        const supabase = createSupabaseForExpress(req, res);
+        await requireOrganizationPermission(supabase, orgId, 'org.manage');
+
+        const { error } = await supabase.rpc('clear_development_demo_data', {
+          p_organization_id: orgId,
+        });
+        if (error) throw normalizeSupabaseError(error);
+
+        const payload = await loadCommandCenterData(supabase, orgId, workspaceIdParam);
+        res.status(200).json(payload);
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    },
+  );
+
+  // --------------------------------------------------------------------------
+  // Shared Slate AI Core, Ask Slate, Vault, Verify, AI Agents, Flow & BI Modules
+  // --------------------------------------------------------------------------
+  registerAiRoutes(app);
+  registerVaultRoutes(app);
+  registerVerifyRoutes(app);
+  registerAgentRoutes(app);
+  registerFlowRoutes(app);
+  registerScoutRoutes(app);
+  registerSignalRoutes(app);
+  registerPulseRoutes(app);
+  registerBillingRoutes(app);
+  registerOrgAdminRoutes(app);
+  registerPlatformAdminRoutes(app);
+
+  return app;
+}
