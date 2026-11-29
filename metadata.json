@@ -1,6 +1,6 @@
 {
   "name": "Slate AI",
-  "description": "Slate AI — Unified Multi-Tenant Intelligence Platform integrating Vault, Scout, Signal, Pulse, Flow, and Verify.",
+  "description": "Unify enterprise knowledge, AI agents, market intelligence, live alerts, KPI analytics, document verification, and automated workflows with Slate AI.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

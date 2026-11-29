@@ -8,53 +8,42 @@ import { useAuth } from '../../contexts/AuthContext';
 import { AppLink } from '../../lib/router';
 import { FeedbackBanner } from '../ui/FeedbackBanner';
 
+import { BRAND_FAVICON_PATH, BRAND_LOGO_PATH } from '../../lib/seo';
+
+export function SlateBrandIcon({
+  size = 24,
+  className = '',
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <img
+      src={BRAND_FAVICON_PATH}
+      alt="Slate AI"
+      width={size}
+      height={size}
+      className={`shrink-0 rounded-md object-cover ${className}`.trim()}
+      decoding="async"
+    />
+  );
+}
+
 export function SlateWordmark({ dark = false }: { dark?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
-      <svg
-        width="26"
-        height="26"
-        viewBox="0 0 28 28"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-      >
-        <rect
-          x="1.5"
-          y="1.5"
-          width="25"
-          height="25"
-          rx="6"
-          fill={dark ? '#181C24' : '#0C0E12'}
-          stroke={dark ? '#2B313D' : '#0C0E12'}
-          strokeWidth="1"
-        />
-        <path
-          d="M8.5 10.25L14 7L19.5 10.25L14 13.5L8.5 10.25Z"
-          fill="#86BC25"
-        />
-        <path
-          d="M8.5 14.75L14 18L19.5 14.75"
-          stroke="#FFFFFF"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M8.5 18.75L14 22L19.5 18.75"
-          stroke="#94A3B8"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <span
-        className={`font-[var(--font-display)] text-[15px] font-semibold tracking-tight ${
-          dark ? 'text-white' : 'text-zinc-950 dark:text-white'
-        }`}
-      >
-        Slate AI
-      </span>
+    <span
+      className={`inline-flex items-center whitespace-nowrap shrink-0 ${
+        dark
+          ? 'rounded-md bg-white px-2.5 py-1.5 shadow-xs ring-1 ring-white/15'
+          : 'rounded-md dark:bg-white dark:px-2 dark:py-1'
+      }`}
+    >
+      <img
+        src={BRAND_LOGO_PATH}
+        alt="Slate AI"
+        className="h-5 w-auto object-contain select-none"
+        decoding="async"
+      />
     </span>
   );
 }

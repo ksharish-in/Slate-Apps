@@ -1,0 +1,23 @@
+{
+  "name": "Slate AI – Enterprise Intelligence & Workflow Platform",
+  "short_name": "Slate AI",
+  "description": "Unify enterprise knowledge, AI agents, market intelligence, live alerts, KPI analytics, document verification, and automated workflows with Slate AI.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0C0E12",
+  "icons": [
+    {
+      "src": "/assets/aistudio/SLATE-Favicon_d87356bf.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/SLATE-Favicon_d87356bf.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

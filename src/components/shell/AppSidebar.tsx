@@ -35,7 +35,7 @@ import {
   type AppSectionId,
   type NavRouteItem,
 } from '../../../lib/supabase/navigation';
-import { SlateWordmark } from '../auth/AuthLayout';
+import { SlateBrandIcon, SlateWordmark } from '../auth/AuthLayout';
 
 const SECTION_ICONS: Record<AppSectionId, React.ComponentType<{ className?: string }>> = {
   overview: LayoutDashboard,
@@ -225,7 +225,10 @@ export function AppSidebar({
       {/* Compact Footer */}
       <div className="border-t border-white/[0.08] px-4 py-3 text-[11px] text-zinc-500 shrink-0">
         <div className="flex items-center justify-between">
-          <span>Slate AI Platform</span>
+          <span className="inline-flex items-center gap-2">
+            <SlateBrandIcon size={16} className="rounded-[4px]" />
+            <span>Slate AI Platform</span>
+          </span>
           <span className="font-mono text-[10px] text-zinc-600">RLS Active</span>
         </div>
       </div>
