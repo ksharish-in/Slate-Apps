@@ -1,5 +1,9 @@
 /**
  * Full-stack Express + Vite entry point for Slate AI (port 3000).
+ *
+ * Supports:
+ * - Local / AI Studio dev: `npm run dev` (`tsx server.ts`) with Vite middleware
+ * - Production Node.js hosts (Hostinger, Cloud Run, etc.): `npm run build` -> `npm start` (`node server.mjs`)
  */
 
 import 'dotenv/config';
@@ -9,7 +13,23 @@ import express from 'express';
 import { createApiApp } from './server/app';
 
 const PORT = Number(process.env.PORT ?? 3000);
-const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+function resolveDistDir(): string {
+  const cwdDist = path.resolve(process.cwd(), 'dist');
+  if (fs.existsSync(path.join(cwdDist, 'index.html'))) {
+    return cwdDist;
+  }
+  return path.resolve(import.meta.dirname, 'dist');
+}
+
+const DIST_DIR = resolveDistDir();
+const IS_BUNDLED_PROD_ENTRY =
+  typeof import.meta.url === 'string' && import.meta.url.endsWith('.mjs');
+const IS_PRODUCTION =
+  process.env.NODE_ENV === 'production' ||
+  (process.env.NODE_ENV !== 'development' &&
+    IS_BUNDLED_PROD_ENTRY &&
+    fs.existsSync(path.join(DIST_DIR, 'index.html')));
 
 async function startServer(): Promise<void> {
   const app = createApiApp();
@@ -22,10 +42,9 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(import.meta.dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(DIST_DIR));
     app.get('*', (_req, res) => {
-      const indexPath = path.join(distDir, 'index.html');
+      const indexPath = path.join(DIST_DIR, 'index.html');
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
       } else {
@@ -35,7 +54,9 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Slate AI server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Slate AI server (${IS_PRODUCTION ? 'production' : 'development'}) listening on http://0.0.0.0:${PORT}`,
+    );
   });
 }
 
