@@ -1,0 +1,24 @@
+# Hostinger (LiteSpeed / Apache) SPA History API Fallback for Slate AI
+# Ensures direct navigation to /login, /register, /signup, /verify-email,
+# /auth/callback, /auth/confirm, /command-center/*, etc. resolves to index.html
+# instead of Hostinger's default "This Page Does Not Exist" 404 page.
+
+Options -MultiViews
+RewriteEngine On
+RewriteBase /
+
+# Never rewrite direct requests to index.html
+RewriteRule ^index\.html$ - [L]
+
+# Let real API endpoints pass through without HTML rewrite
+RewriteCond %{REQUEST_URI} ^/api/ [NC]
+RewriteRule ^ - [L]
+
+# Serve existing static files and directories directly
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+
+# Route all other SPA paths to index.html
+RewriteRule . /index.html [L]
+
+ErrorDocument 404 /index.html

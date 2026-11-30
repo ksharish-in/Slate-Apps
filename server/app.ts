@@ -220,8 +220,9 @@ export function createApiApp(): Express {
 
   // --------------------------------------------------------------------------
   // Authentication Callback (PKCE OAuth, Email Verification & Password Recovery)
+  // Supports /auth/callback, /auth/confirm, and /auth/verify email templates.
   // --------------------------------------------------------------------------
-  app.get('/auth/callback', async (req: Request, res: Response) => {
+  app.get(['/auth/callback', '/auth/confirm', '/auth/verify'], async (req: Request, res: Response) => {
     const status = getSupabaseConfigStatus();
     if (!status.publicReady) {
       res.redirect('/login?error=auth_not_configured');

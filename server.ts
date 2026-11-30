@@ -43,7 +43,16 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(DIST_DIR));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({
+          error: {
+            code: 'NOT_FOUND',
+            message: `API route not found: ${req.method} ${req.path}`,
+          },
+        });
+        return;
+      }
       const indexPath = path.join(DIST_DIR, 'index.html');
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);

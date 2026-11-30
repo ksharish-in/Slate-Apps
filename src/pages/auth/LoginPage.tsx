@@ -41,6 +41,7 @@ export function LoginPage() {
   const nextParam = searchParams.get('next');
   const callbackError = searchParams.get('error');
   const resetSuccess = searchParams.get('reset') === 'success';
+  const verifiedSuccess = searchParams.get('verified') === '1';
 
   const reviewAvailable = Boolean(
     session && !session.configured && session.reviewAccess?.available,
@@ -209,6 +210,13 @@ export function LoginPage() {
           <FeedbackBanner
             variant="success"
             message="Your password has been updated. Sign in with your new credentials."
+          />
+        )}
+
+        {verifiedSuccess && (
+          <FeedbackBanner
+            variant="success"
+            message="Your email address has been verified. Sign in to access your Slate AI workspace."
           />
         )}
 

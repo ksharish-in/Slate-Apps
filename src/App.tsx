@@ -10,6 +10,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { RouterProvider, useRouter } from './lib/router';
 import { useRouteSeo } from './lib/seo';
 import { SlateBrandIcon, SlateWordmark } from './components/auth/AuthLayout';
+import { AuthCallbackPage } from './pages/auth/AuthCallbackPage';
 import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
 import { InviteAcceptPage } from './pages/auth/InviteAcceptPage';
 import { LoginPage } from './pages/auth/LoginPage';
@@ -37,22 +38,49 @@ function FullScreenLoading() {
   );
 }
 
+function hasSupabaseAuthHash(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hash = window.location.hash || '';
+  return (
+    hash.includes('access_token=') ||
+    hash.includes('token_hash=') ||
+    hash.includes('error_description=') ||
+    (hash.includes('type=') && hash.includes('refresh_token='))
+  );
+}
+
 function AppRoutes() {
   const { session, loading } = useAuth();
   const { pathname, search, navigate } = useRouter();
 
-  useRouteSeo(pathname);
+  const normalizedPath =
+    pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname || '/';
+
+  useRouteSeo(normalizedPath);
+
+  const isCallbackRoute =
+    normalizedPath === '/auth/callback' ||
+    normalizedPath === '/auth/confirm' ||
+    normalizedPath === '/auth/verify' ||
+    normalizedPath === '/verify' ||
+    (normalizedPath === '/' && hasSupabaseAuthHash());
 
   const isAuthGuestRoute =
-    pathname === '/login' || pathname === '/signup' || pathname === '/review-login';
+    normalizedPath === '/login' ||
+    normalizedPath === '/signin' ||
+    normalizedPath === '/sign-in' ||
+    normalizedPath === '/signup' ||
+    normalizedPath === '/register' ||
+    normalizedPath === '/sign-up' ||
+    normalizedPath === '/review-login';
   const isProtectedRoute =
-    pathname === '/onboarding' || pathname.startsWith('/command-center');
+    normalizedPath === '/onboarding' || normalizedPath.startsWith('/command-center');
 
   useEffect(() => {
-    if (loading || !session) return;
+    if (loading || !session || isCallbackRoute) return;
 
     // Root route redirects based on verified session state
-    if (pathname === '/') {
+    if (normalizedPath === '/') {
       if (!session.authenticated) {
         navigate(session.reviewAccess?.available ? '/review-login' : '/login', { replace: true });
       } else if (session.needsOnboarding) {
@@ -65,7 +93,7 @@ function AppRoutes() {
 
     // Protected route guard
     if (isProtectedRoute && !session.authenticated) {
-      const next = encodeURIComponent(`${pathname}${search}`);
+      const next = encodeURIComponent(`${normalizedPath}${search}`);
       const authTarget = session.reviewAccess?.available ? '/review-login' : '/login';
       navigate(`${authTarget}?next=${next}`, { replace: true });
       return;
@@ -73,7 +101,7 @@ function AppRoutes() {
 
     // Force onboarding when authenticated user has no organizations yet
     if (
-      pathname.startsWith('/command-center') &&
+      normalizedPath.startsWith('/command-center') &&
       session.authenticated &&
       session.needsOnboarding
     ) {
@@ -81,36 +109,47 @@ function AppRoutes() {
       return;
     }
 
-    // Redirect already-authenticated users away from login/signup/review-login
+    // Redirect already-authenticated users away from login/signup/register/review-login
     if (isAuthGuestRoute && session.authenticated) {
       navigate(session.needsOnboarding ? '/onboarding' : '/command-center', {
         replace: true,
       });
     }
-  }, [loading, session, pathname, search, isProtectedRoute, isAuthGuestRoute, navigate]);
+  }, [loading, session, normalizedPath, search, isCallbackRoute, isProtectedRoute, isAuthGuestRoute, navigate]);
+
+  if (isCallbackRoute) {
+    return <AuthCallbackPage />;
+  }
 
   if (loading) {
     return <FullScreenLoading />;
   }
 
   // Dynamic invitation route: /invite/:token
-  const inviteMatch = pathname.match(/^\/invite\/([^/]+)$/);
+  const inviteMatch = normalizedPath.match(/^\/invite\/([^/]+)$/);
   if (inviteMatch?.[1]) {
     return <InviteAcceptPage token={decodeURIComponent(inviteMatch[1])} />;
   }
 
-  switch (pathname) {
+  switch (normalizedPath) {
     case '/login':
+    case '/signin':
+    case '/sign-in':
       return <LoginPage />;
     case '/review-login':
       return <ReviewLoginPage />;
     case '/signup':
+    case '/register':
+    case '/sign-up':
       return <SignupPage />;
     case '/verify-email':
+    case '/auth/verify-email':
       return <VerifyEmailPage />;
     case '/forgot-password':
+    case '/auth/forgot-password':
       return <ForgotPasswordPage />;
     case '/reset-password':
+    case '/auth/reset-password':
       return <ResetPasswordPage />;
     case '/onboarding':
       return session?.authenticated ? <OnboardingPage /> : <FullScreenLoading />;
@@ -121,7 +160,7 @@ function AppRoutes() {
         <FullScreenLoading />
       );
     default:
-      if (pathname.startsWith('/command-center')) {
+      if (normalizedPath.startsWith('/command-center')) {
         return session?.authenticated && !session.needsOnboarding ? (
           <CommandCenterPage />
         ) : (
