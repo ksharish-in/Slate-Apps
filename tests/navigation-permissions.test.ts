@@ -12,6 +12,7 @@ import {
   PRIMARY_NAV_ITEMS,
   SECONDARY_NAV_ITEMS,
   canAccessNavItem,
+  resolveCommandCenterPathAlias,
   resolveNavItemByPath,
 } from '../lib/supabase/navigation';
 import { createApiApp } from '../server/app';
@@ -98,11 +99,22 @@ describe('Navigation Registry & Route Permissions', () => {
     expect(uniquePaths.size).toBe(14);
   });
 
-  it('resolves all navigation paths accurately and falls back safely to Overview', () => {
+  it('resolves all navigation paths, aliases, and subpaths accurately and falls back safely to Overview', () => {
     for (const item of APP_NAVIGATION) {
       expect(resolveNavItemByPath(item.path).id).toBe(item.id);
       expect(resolveNavItemByPath(`${item.path}/`).id).toBe(item.id);
     }
+    expect(resolveCommandCenterPathAlias('/dashboard')).toBe('/command-center');
+    expect(resolveCommandCenterPathAlias('/vault')).toBe('/command-center/vault');
+    expect(resolveCommandCenterPathAlias('/ask-slate')).toBe('/command-center/ask');
+    expect(resolveCommandCenterPathAlias('/command-center/ask-slate')).toBe('/command-center/ask');
+    expect(resolveCommandCenterPathAlias('/ai-agents')).toBe('/command-center/agents');
+    expect(resolveCommandCenterPathAlias('/billing')).toBe('/command-center/billing');
+    expect(resolveCommandCenterPathAlias('/settings')).toBe('/command-center/settings');
+    expect(resolveCommandCenterPathAlias('/command-center/vault/doc-123')).toBe('/command-center/vault');
+    expect(resolveCommandCenterPathAlias('/login')).toBeNull();
+    expect(resolveCommandCenterPathAlias('/register')).toBeNull();
+    expect(resolveCommandCenterPathAlias('/verify-email')).toBeNull();
     expect(resolveNavItemByPath('/command-center/non-existent').id).toBe('overview');
   });
 

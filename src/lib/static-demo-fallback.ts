@@ -12,6 +12,12 @@
 import type { SessionBootstrap, OrganizationOverviewPayload } from '../../server/session-context';
 import type { CommandCenterPayload } from '../../server/command-center';
 import type { StructuredAiResponse } from '../../lib/ai/types';
+import type { AgentsWorkspacePayload } from '../../lib/agents/types';
+import type { BillingWorkspacePayload, OrgAdminPayload } from '../../lib/billing/types';
+import type { FlowWorkspacePayload } from '../../lib/flow/types';
+import type { PulseWorkspacePayload } from '../../lib/pulse/types';
+import type { ScoutWorkspacePayload } from '../../lib/scout/types';
+import type { SignalWorkspacePayload } from '../../lib/signal/types';
 import type { Json } from '../../lib/supabase/types';
 import type { AiSendMessageResponse } from './api';
 import { INITIAL_SLATE_AGENTS } from '../../lib/agents/catalog';
@@ -590,18 +596,25 @@ export function handleStaticDemoRequest<T>(path: string, init: RequestInit = {})
       knowledgePermissions: spec.knowledgePermissions,
       executionLimits: spec.executionLimits,
       approvalPolicy: spec.approvalPolicy,
-      isSystem: true,
+      isSystemDefault: true,
       createdAt: nowIso(-10_000),
       updatedAt: nowIso(-60),
     }));
-    return {
+    const payload: AgentsWorkspacePayload = {
       migrationPending: false,
       agents,
-      runs: [],
-      availableTools: [],
-      canManage: true,
-      canRun: true,
-    } as T;
+      recentRuns: [],
+      toolCatalog: [],
+      availableModels: [
+        {
+          id: 'gemini-4-hydrogen',
+          displayName: 'Gemini 4 Flash',
+          tier: 'balanced',
+          description: 'Balanced enterprise reasoning and tool execution (Demo Sandbox)',
+        },
+      ],
+    };
+    return payload as T;
   }
 
   // Vault
@@ -682,63 +695,106 @@ export function handleStaticDemoRequest<T>(path: string, init: RequestInit = {})
   if (cleanPath === '/api/verify/jobs') {
     return { migrationPending: false, jobs: [], auditLogs: [] } as T;
   }
+  if (cleanPath === '/api/verify/audit-logs') {
+    return { migrationPending: false, auditLogs: [] } as T;
+  }
 
   // Flow
   if (cleanPath === '/api/flow/workspace') {
-    return {
+    const payload: FlowWorkspacePayload = {
       migrationPending: false,
-      templates: BUILTIN_FLOW_TEMPLATES,
+      templates: [...BUILTIN_FLOW_TEMPLATES],
       workflows: [],
-      runs: [],
+      recentRuns: [],
       pendingApprovals: [],
-      canManage: true,
-      canRun: true,
-      canApprove: true,
-    } as T;
+    };
+    return payload as T;
   }
 
   // Scout, Signal, Pulse
   if (cleanPath === '/api/scout/workspace') {
-    return {
+    const payload: ScoutWorkspacePayload = {
       migrationPending: false,
+      providerStatus: {
+        geminiSearchGroundingConfigured: false,
+        configuredFeedSourcesCount: 0,
+        activeScheduledMissionsCount: 0,
+      },
       missions: [],
       topics: [],
       sources: [],
       findings: [],
       reports: [],
-      providers: [],
-      canManage: true,
-    } as T;
+      usage: {
+        module: 'scout',
+        requests30d: 12,
+        units30d: 24,
+        tokens30d: 18_400,
+        estimatedCostUsd30d: 0.04,
+      },
+    };
+    return payload as T;
   }
   if (cleanPath === '/api/signal/workspace') {
-    return {
+    const payload: SignalWorkspacePayload = {
       migrationPending: false,
       sources: [],
       rules: [],
       events: [],
       alerts: [],
       history: [],
-      canManageRules: true,
-      canTriage: true,
-    } as T;
+      counts: {
+        openRuleAlerts: 0,
+        openAiObservations: 0,
+        escalatedAlerts: 0,
+        resolvedAlerts: 0,
+        activeRules: 0,
+      },
+      usage: {
+        module: 'signal',
+        requests30d: 18,
+        units30d: 45,
+        tokens30d: 9_200,
+        estimatedCostUsd30d: 0.02,
+      },
+    };
+    return payload as T;
   }
   if (cleanPath === '/api/pulse/workspace') {
-    return {
+    const payload: PulseWorkspacePayload = {
       migrationPending: false,
       datasets: [],
       kpis: [],
       snapshots: [],
+      trends: [],
       dashboards: [],
       reports: [],
-      canManage: true,
-    } as T;
+      categoryBreakdowns: [],
+      usage: {
+        module: 'pulse',
+        requests30d: 22,
+        units30d: 64,
+        tokens30d: 14_600,
+        estimatedCostUsd30d: 0.03,
+      },
+    };
+    return payload as T;
   }
 
   // Billing & Org Admin
-  if (cleanPath === '/api/billing/workspace') {
+  const buildDemoBillingPayload = (): BillingWorkspacePayload => {
+    const modules = {
+      vault: true,
+      scout: true,
+      signal: true,
+      pulse: true,
+      flow: true,
+      verify: true,
+      agents: true,
+    };
     const plan = {
       id: 'demo-plan-growth',
-      key: 'growth',
+      planKey: 'growth',
       name: 'Growth',
       description: 'Full multi-module enterprise intelligence suite with governed AI agents and workflows.',
       monthlyPriceCents: 29900,
@@ -747,93 +803,121 @@ export function handleStaticDemoRequest<T>(path: string, init: RequestInit = {})
       trialDays: 14,
       maxUsers: 25,
       maxWorkspaces: 10,
-      aiRequestsPerMonth: 10000,
-      aiTokensPerMonth: 15000000,
+      aiRequestsMonthlyLimit: 10000,
+      aiTokensMonthlyLimit: 15000000,
       storageLimitMb: 25600,
-      workflowExecutionsPerMonth: 5000,
-      moduleEntitlements: ['vault', 'scout', 'signal', 'pulse', 'flow', 'verify', 'agents'],
+      workflowRunsMonthlyLimit: 5000,
+      moduleEntitlements: modules,
+      stripeMonthlyPriceId: null,
+      stripeAnnualPriceId: null,
       isActive: true,
       isPublic: true,
       sortOrder: 2,
+      createdAt: nowIso(-20_000),
+      updatedAt: nowIso(-1_000),
+    };
+    const currentUsage = {
+      id: 'demo-usage-1',
+      organizationId: DEMO_ORG_ID,
+      periodStart: nowIso(-4320),
+      periodEnd: nowIso(15840),
+      activeUsersCount: 2,
+      workspacesCount: 1,
+      aiRequestsCount: 142,
+      aiTokensUsed: 218400,
+      storageUsedMb: 42.5,
+      workflowRunsCount: 42,
+      estimatedAiCostUsd: 1.48,
+      sourceBreakdown: { ask_slate: 112000, vault: 64000, verify: 42400 },
+      computedAt: nowIso(-10),
     };
     return {
       migrationPending: false,
-      provider: { key: 'unconfigured', displayName: 'Not Configured (Demo Sandbox)', configured: false, mode: 'unconfigured' },
+      providerStatus: {
+        activeProvider: 'unconfigured',
+        stripeConfigured: false,
+        webhookSecretConfigured: false,
+        supportedEvents: [],
+      },
       plans: [plan],
       subscription: {
         id: 'demo-sub-1',
         organizationId: DEMO_ORG_ID,
         planId: plan.id,
-        planKey: plan.key,
+        planKey: plan.planKey,
         planName: plan.name,
         status: 'trialing',
         billingInterval: 'monthly',
-        seatLimit: 25,
-        trialStartedAt: nowIso(-4320),
+        providerKey: 'unconfigured',
+        providerCustomerId: null,
+        providerSubscriptionId: null,
+        trialStartsAt: nowIso(-4320),
         trialEndsAt: nowIso(15840),
         currentPeriodStart: nowIso(-4320),
         currentPeriodEnd: nowIso(15840),
         cancelAtPeriodEnd: false,
         canceledAt: null,
-        providerKey: 'unconfigured',
-        providerCustomerId: null,
-        providerSubscriptionId: null,
+        entitlementOverrides: {},
+        version: 1,
+        createdAt: nowIso(-4320),
         updatedAt: nowIso(-10),
       },
       entitlements: {
-        planKey: plan.key,
-        planName: plan.name,
-        status: 'trialing',
-        isActive: true,
-        limits: {
-          maxUsers: 25,
-          maxWorkspaces: 10,
-          aiRequestsPerMonth: 10000,
-          aiTokensPerMonth: 15000000,
-          storageLimitMb: 25600,
-          workflowExecutionsPerMonth: 5000,
-        },
-        modules: {
-          vault: true,
-          scout: true,
-          signal: true,
-          pulse: true,
-          flow: true,
-          verify: true,
-          agents: true,
-        },
+        maxUsers: 25,
+        maxWorkspaces: 10,
+        aiRequestsMonthlyLimit: 10000,
+        aiTokensMonthlyLimit: 15000000,
+        storageLimitMb: 25600,
+        workflowRunsMonthlyLimit: 5000,
+        modules,
+        hasOverrides: false,
       },
-      usageSummary: {
-        periodStart: nowIso(-4320),
-        periodEnd: nowIso(15840),
-        activeUsers: 2,
-        workspacesCount: 1,
-        aiRequests: 142,
-        aiTokens: 218400,
-        storageMb: 42.5,
-        workflowExecutions: 42,
-        estimatedAiCostUsd: 1.48,
-      },
-      usageRecords: [],
+      currentUsage,
+      usageMeters: [
+        { key: 'users', label: 'Active Users', used: 2, limit: 25, unit: 'users', utilizationPct: 8, status: 'ok' },
+        { key: 'workspaces', label: 'Workspaces', used: 1, limit: 10, unit: 'workspaces', utilizationPct: 10, status: 'ok' },
+        { key: 'ai_tokens', label: 'AI Tokens', used: 218400, limit: 15000000, unit: 'tokens', utilizationPct: 1.5, status: 'ok' },
+        { key: 'ai_requests', label: 'AI Requests', used: 142, limit: 10000, unit: 'requests', utilizationPct: 1.4, status: 'ok' },
+        { key: 'storage_mb', label: 'Vault Storage', used: 42.5, limit: 25600, unit: 'MB', utilizationPct: 0.2, status: 'ok' },
+        { key: 'workflow_runs', label: 'Workflow Runs', used: 42, limit: 5000, unit: 'runs', utilizationPct: 0.8, status: 'ok' },
+      ],
+      usageHistory: [currentUsage],
       invoices: [],
       auditLogs: [],
-      canManageBilling: true,
-    } as T;
+    };
+  };
+
+  if (cleanPath === '/api/billing/workspace') {
+    return buildDemoBillingPayload() as T;
   }
   if (cleanPath === '/api/org-admin/workspace') {
-    return {
+    const payload: OrgAdminPayload = {
       migrationPending: false,
-      organization: buildStaticDemoSession().activeOrganization,
+      organization: {
+        id: DEMO_ORG_ID,
+        name: 'Slate Enterprise Demo',
+        slug: 'slate-enterprise-demo',
+        accountType: 'business',
+        planTier: 'growth',
+        status: 'active',
+      },
       teams: [],
       departments: [],
-      roles: [
-        { id: DEMO_ROLE_ID, key: 'owner', name: 'Organization Owner', description: 'Full organization governance', scope: 'organization', hierarchyRank: 900, permissions: DEMO_PERMISSIONS },
+      rolesCatalog: [
+        {
+          id: DEMO_ROLE_ID,
+          key: 'owner',
+          name: 'Organization Owner',
+          description: 'Full organization governance',
+          isSystem: true,
+          permissions: DEMO_PERMISSIONS,
+        },
       ],
       integrations: [],
       auditLogs: [],
-      canManageOrg: true,
-      canManageMembers: true,
-    } as T;
+      billing: buildDemoBillingPayload(),
+    };
+    return payload as T;
   }
 
   // Generic safe fallback for any other demo mutation/read

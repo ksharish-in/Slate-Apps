@@ -468,6 +468,7 @@ export function SectionView({
     case 'pulse':
       return (
         <SlatePulseWorkspace
+          key="pulse"
           organizationName={organizationName}
           workspaceName={workspaceName}
           permissions={permissions}
@@ -482,6 +483,7 @@ export function SectionView({
           <BusinessMetricsStrip metrics={data?.metrics ?? []} loading={loading} />
           <DailyBriefingWidget briefing={data?.briefing ?? null} loading={loading} />
           <SlatePulseWorkspace
+            key="reports"
             organizationName={organizationName}
             workspaceName={workspaceName}
             permissions={permissions}
@@ -578,6 +580,7 @@ export function SectionView({
     case 'integrations':
       return (
         <OrganizationAdminWorkspace
+          key="integrations"
           initialTab="integrations"
           overview={overview}
           currentUserId={currentUserId}
@@ -594,6 +597,7 @@ export function SectionView({
     case 'billing':
       return (
         <OrganizationAdminWorkspace
+          key="billing"
           initialTab="subscription"
           overview={overview}
           currentUserId={currentUserId}
@@ -610,6 +614,7 @@ export function SectionView({
     case 'settings':
       return (
         <OrganizationAdminWorkspace
+          key="settings"
           initialTab="members"
           overview={overview}
           currentUserId={currentUserId}
