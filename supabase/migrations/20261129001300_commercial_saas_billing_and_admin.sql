@@ -509,3 +509,16 @@ CREATE POLICY platform_support_notes_admin_only
   TO authenticated
   USING (public.is_platform_admin())
   WITH CHECK (public.is_platform_admin());
+
+-- Seed billing.manage permission idempotently for owner and admin roles
+INSERT INTO public.permissions (key, module, description)
+VALUES ('billing.manage', 'core', 'Manage organization subscription plans, trials, and billing settings')
+ON CONFLICT (key) DO NOTHING;
+
+INSERT INTO public.role_permissions (role_id, permission_id)
+SELECT r.id, p.id
+FROM public.roles r
+JOIN public.permissions p ON p.key = 'billing.manage'
+WHERE r.key IN ('owner', 'admin')
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+

@@ -17,6 +17,40 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
+-- 0. Ensure public RLS helper wrappers exist (idempotent for incremental runs
+--    when migrations 0001-0006 were already applied prior to this update)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.is_org_member(p_organization_id uuid)
+RETURNS boolean
+LANGUAGE sql
+SECURITY INVOKER
+STABLE
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM private.user_org_ids() AS org_id
+    WHERE org_id = p_organization_id
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.has_org_permission(p_organization_id uuid, p_permission_key text)
+RETURNS boolean
+LANGUAGE sql
+SECURITY INVOKER
+STABLE
+SET search_path = ''
+AS $$
+  SELECT private.has_org_permission(p_organization_id, p_permission_key);
+$$;
+
+REVOKE ALL ON FUNCTION public.is_org_member(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_org_member(uuid) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.has_org_permission(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.has_org_permission(uuid, text) TO authenticated, service_role;
+
+-- ----------------------------------------------------------------------------
 -- 1. ai_conversations
 -- ----------------------------------------------------------------------------
 CREATE TABLE public.ai_conversations (

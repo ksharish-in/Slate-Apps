@@ -201,7 +201,31 @@ AS $$
   );
 $$;
 
--- Publicly callable wrapper for application RBAC checks (always uses auth.uid())
+-- Publicly callable wrappers for application & module RLS checks (always uses auth.uid())
+CREATE OR REPLACE FUNCTION public.is_org_member(p_organization_id uuid)
+RETURNS boolean
+LANGUAGE sql
+SECURITY INVOKER
+STABLE
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM private.user_org_ids() AS org_id
+    WHERE org_id = p_organization_id
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.has_org_permission(p_organization_id uuid, p_permission_key text)
+RETURNS boolean
+LANGUAGE sql
+SECURITY INVOKER
+STABLE
+SET search_path = ''
+AS $$
+  SELECT private.has_org_permission(p_organization_id, p_permission_key);
+$$;
+
 CREATE OR REPLACE FUNCTION public.user_has_org_permission(p_organization_id uuid, p_permission_key text)
 RETURNS boolean
 LANGUAGE sql
@@ -223,6 +247,12 @@ GRANT EXECUTE ON FUNCTION private.has_org_permission(uuid, text) TO authenticate
 
 REVOKE ALL ON FUNCTION private.shares_org_with_user(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION private.shares_org_with_user(uuid) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.is_org_member(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_org_member(uuid) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.has_org_permission(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.has_org_permission(uuid, text) TO authenticated, service_role;
 
 REVOKE ALL ON FUNCTION public.user_has_org_permission(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.user_has_org_permission(uuid, text) TO authenticated, service_role;
