@@ -4,11 +4,11 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Check, Loader2 } from 'lucide-react';
+import { ArrowRight, Check, Loader2, Play } from 'lucide-react';
 import { AuthLayout } from '../../components/auth/AuthLayout';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
-import { ClientApiError, slateApi } from '../../lib/api';
+import { ClientApiError, setReviewAuthToken, slateApi } from '../../lib/api';
 import { AppLink, useRouter } from '../../lib/router';
 
 export function SignupPage() {
@@ -21,6 +21,7 @@ export function SignupPage() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const checks = useMemo(
@@ -34,7 +35,9 @@ export function SignupPage() {
   );
 
   const passwordValid = checks.every((c) => c.ok);
-  const disabled = submitting || oauthLoading || (session !== null && !session.configured);
+  const demoAccessEnabled = session?.demoAccessEnabled !== false;
+  const disabled =
+    submitting || oauthLoading || demoLoading || (session !== null && !session.configured);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,6 +98,24 @@ export function SignupPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start Google sign-up.');
       setOauthLoading(false);
+    }
+  };
+
+  const handleDemoLogin = async () => {
+    setError(null);
+    setDemoLoading(true);
+    try {
+      const { token, session: nextSession } = await slateApi.loginDemo();
+      setReviewAuthToken(token);
+      applySession(nextSession);
+      navigate('/command-center', { replace: true });
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Unable to launch the interactive demo right now. Please try again.',
+      );
+      setDemoLoading(false);
     }
   };
 
@@ -223,6 +244,37 @@ export function SignupPage() {
             )}
           </button>
         </form>
+
+        {demoAccessEnabled && (
+          <div className="space-y-2.5 pt-1">
+            <div className="relative flex items-center">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="mx-3 text-xs text-slate-400">or explore instantly</span>
+              <div className="flex-grow border-t border-slate-200" />
+            </div>
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              disabled={submitting || oauthLoading || demoLoading}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-4 text-sm font-medium text-slate-900 transition-colors hover:border-[#86BC25] hover:bg-[#86BC25]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+            >
+              {demoLoading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin text-[#4B6E10]" aria-hidden="true" />
+                  <span>Launching demo workspace...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4 text-[#4B6E10]" aria-hidden="true" />
+                  <span>Try Interactive Demo</span>
+                </>
+              )}
+            </button>
+            <p className="text-center text-xs text-slate-500">
+              Isolated sandbox with sample enterprise data — no account required.
+            </p>
+          </div>
+        )}
       </div>
     </AuthLayout>
   );

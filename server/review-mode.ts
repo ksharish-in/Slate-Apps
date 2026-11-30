@@ -112,6 +112,7 @@ interface VerifiedReviewPrincipal {
   email: string;
   fullName: string;
   tokenId: string;
+  scope?: 'review' | 'demo';
 }
 
 const SESSION_SIGNING_SECRET =
@@ -178,6 +179,10 @@ function isReviewModeAvailable(): boolean {
   return !getSupabaseConfigStatus().publicReady;
 }
 
+export function isDemoAccessEnabled(): boolean {
+  return process.env.SLATE_DEMO_ACCESS_ENABLED?.trim().toLowerCase() !== 'false';
+}
+
 function getEnvReviewPassword(): string | null {
   const value = process.env.SLATE_REVIEW_PASSWORD;
   return value && value.trim().length > 0 ? value : null;
@@ -223,12 +228,14 @@ function signReviewToken(principal: VerifiedReviewPrincipal): {
   expiresAt: string;
   ttlSeconds: number;
 } {
-  const expSeconds = Math.floor(Date.now() / 1000) + REVIEW_TOKEN_TTL_SECONDS;
+  const ttlSeconds = principal.scope === 'demo' ? 2 * 60 * 60 : REVIEW_TOKEN_TTL_SECONDS;
+  const expSeconds = Math.floor(Date.now() / 1000) + ttlSeconds;
   const payload = {
     sub: principal.userId,
     email: principal.email,
     name: principal.fullName,
     jti: principal.tokenId,
+    scope: principal.scope ?? 'review',
     exp: expSeconds,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -239,13 +246,11 @@ function signReviewToken(principal: VerifiedReviewPrincipal): {
   return {
     token: `v1.${payloadB64}.${sigB64}`,
     expiresAt: new Date(expSeconds * 1000).toISOString(),
-    ttlSeconds: REVIEW_TOKEN_TTL_SECONDS,
+    ttlSeconds,
   };
 }
 
 export function verifyReviewBearerToken(req: Request): VerifiedReviewPrincipal | null {
-  if (!isReviewModeAvailable()) return null;
-
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;
@@ -282,8 +287,16 @@ export function verifyReviewBearerToken(req: Request): VerifiedReviewPrincipal |
       email?: string;
       name?: string;
       jti?: string;
+      scope?: 'review' | 'demo';
       exp?: number;
     };
+    const scope: 'review' | 'demo' = parsed.scope === 'demo' ? 'demo' : 'review';
+    if (scope === 'demo' && !isDemoAccessEnabled()) {
+      return null;
+    }
+    if (scope === 'review' && !isReviewModeAvailable()) {
+      return null;
+    }
     if (
       !parsed.sub ||
       !parsed.email ||
@@ -299,6 +312,7 @@ export function verifyReviewBearerToken(req: Request): VerifiedReviewPrincipal |
       email: parsed.email,
       fullName: parsed.name || deriveNameFromEmail(parsed.email),
       tokenId: parsed.jti,
+      scope,
     };
   } catch {
     return null;
@@ -1694,6 +1708,7 @@ export function buildReviewSessionBootstrap(principal: VerifiedReviewPrincipal):
   const activeWorkspace =
     orgWorkspaces.find((w) => w.id === state.activeWorkspaceId) ?? orgWorkspaces[0] ?? null;
 
+  const isDemo = principal.scope === 'demo';
   return {
     authenticated: true,
     configured: true,
@@ -1711,8 +1726,12 @@ export function buildReviewSessionBootstrap(principal: VerifiedReviewPrincipal):
     activeWorkspace,
     permissions: OWNER_PERMISSIONS,
     theme: state.theme,
-    platformAdmin: resolveReviewPlatformAdmin(principal.email),
+    platformAdmin: isDemo
+      ? { isPlatformAdmin: false, role: null }
+      : resolveReviewPlatformAdmin(principal.email),
     reviewAccess: getReviewAccessStatus(true),
+    demoAccessEnabled: isDemoAccessEnabled(),
+    isDemoSession: isDemo,
   };
 }
 
@@ -1963,16 +1982,48 @@ export function registerReviewModeRoutes(app: Express): void {
     });
   });
 
-  // 3. Authenticated Screen Review Sandbox Interceptor
-  app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
-    if (!isReviewModeAvailable()) {
-      next();
+  // 2c. Isolated Interactive Demo Sign-In Route (synthetic sandbox only; never touches real Supabase data)
+  app.post('/api/demo/login', (req: Request, res: Response) => {
+    if (!isDemoAccessEnabled()) {
+      res.status(404).json({
+        error: { code: 'NOT_FOUND', message: 'Interactive demo access is disabled on this server.' },
+      });
       return;
     }
 
+    if (!checkReviewAuthRateLimit(req)) {
+      res.status(429).json({
+        error: {
+          code: 'TOO_MANY_REQUESTS',
+          message: 'Too many demo session requests. Wait a few minutes before trying again.',
+        },
+      });
+      return;
+    }
+
+    const principal: VerifiedReviewPrincipal = {
+      userId: REVIEW_USER_ID,
+      email: 'demo@slateai.demo',
+      fullName: 'Slate Demo User',
+      tokenId: crypto.randomUUID(),
+      scope: 'demo',
+    };
+    const issued = signReviewToken(principal);
+    const session = buildReviewSessionBootstrap(principal);
+    res.status(200).json({
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      ttlSeconds: issued.ttlSeconds,
+      session,
+    });
+  });
+
+  // 3. Authenticated Screen Review & Isolated Demo Sandbox Interceptor
+  app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
     if (
       req.path === '/health' ||
       req.path === '/auth/session' ||
+      req.path === '/demo/login' ||
       req.path === '/review/claim' ||
       req.path === '/review/login' ||
       req.path.startsWith('/billing/webhooks/')
@@ -1983,7 +2034,7 @@ export function registerReviewModeRoutes(app: Express): void {
 
     const principal = verifyReviewBearerToken(req);
     if (!principal) {
-      // Fail closed: pass through to Supabase routes which return 503/401
+      // Fail closed: pass through to Supabase routes which enforce real auth or return 503/401
       next();
       return;
     }

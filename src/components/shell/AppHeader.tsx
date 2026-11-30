@@ -40,6 +40,7 @@ import type {
 } from '../../../server/session-context';
 import { useTheme } from '../../contexts/ThemeContext';
 import { slateApi } from '../../lib/api';
+import { SlateBrandIcon, SlateWordmark } from '../auth/AuthLayout';
 import { formatRelativeTime } from '../widgets/CommandCenterWidgets';
 
 type DropdownKey = 'org' | 'workspace' | 'notifications' | 'theme' | 'profile' | null;
@@ -196,6 +197,20 @@ export function AppHeader({
           aria-label="Open navigation menu"
         >
           <Menu className="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('/command-center')}
+          className="inline-flex items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25]/60 lg:hidden"
+          aria-label="Go to Slate AI Command Center"
+        >
+          <span className="sm:hidden">
+            <SlateBrandIcon size={30} className="rounded-md" />
+          </span>
+          <span className="hidden sm:inline-flex">
+            <SlateWordmark size="sm" />
+          </span>
         </button>
 
         {/* Organization Switcher */}

@@ -171,6 +171,13 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const errObj = (parsed as { error?: ApiErrorShape } | null)?.error;
+    if (response.status === 404 && !errObj && path.startsWith('/api/')) {
+      throw new ClientApiError(
+        404,
+        'API_UNREACHABLE',
+        'Slate AI backend API is unreachable (HTTP 404). Ensure the app is running as a Node.js web app ("npm start") rather than static-only hosting.',
+      );
+    }
     throw new ClientApiError(
       response.status,
       errObj?.code ?? 'REQUEST_FAILED',
@@ -462,6 +469,16 @@ export const slateApi = {
     }>('/api/review/login', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  loginDemo: () =>
+    apiRequest<{
+      token: string;
+      expiresAt: string;
+      ttlSeconds: number;
+      session: SessionBootstrap;
+    }>('/api/demo/login', {
+      method: 'POST',
     }),
 
   logout: () => apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),

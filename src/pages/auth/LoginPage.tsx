@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Loader2 } from 'lucide-react';
+import { ArrowRight, KeyRound, Loader2, Play } from 'lucide-react';
 import { AuthLayout } from '../../components/auth/AuthLayout';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
@@ -56,12 +56,17 @@ export function LoginPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
   const [error, setError] = useState<string | null>(
     callbackError ? decodeURIComponent(callbackError) : null,
   );
 
+  const demoAccessEnabled = session?.demoAccessEnabled !== false;
   const disabled =
-    submitting || oauthLoading || (session !== null && !session.configured && !reviewAvailable);
+    submitting ||
+    oauthLoading ||
+    demoLoading ||
+    (session !== null && !session.configured && !reviewAvailable);
 
   const redirectAfterAuth = (nextSession: { needsOnboarding: boolean }) => {
     if (nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')) {
@@ -140,6 +145,24 @@ export function LoginPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start Google sign-in.');
       setOauthLoading(false);
+    }
+  };
+
+  const handleDemoLogin = async () => {
+    setError(null);
+    setDemoLoading(true);
+    try {
+      const { token, session: nextSession } = await slateApi.loginDemo();
+      setReviewAuthToken(token);
+      applySession(nextSession);
+      redirectAfterAuth(nextSession);
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Unable to launch the interactive demo right now. Please try again.',
+      );
+      setDemoLoading(false);
     }
   };
 
@@ -322,6 +345,37 @@ export function LoginPage() {
             )}
           </button>
         </form>
+
+        {demoAccessEnabled && (
+          <div className="space-y-2.5 pt-1">
+            <div className="relative flex items-center">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="mx-3 text-xs text-slate-400">or explore instantly</span>
+              <div className="flex-grow border-t border-slate-200" />
+            </div>
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              disabled={submitting || oauthLoading || demoLoading}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-4 text-sm font-medium text-slate-900 transition-colors hover:border-[#86BC25] hover:bg-[#86BC25]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25]/50 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+            >
+              {demoLoading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin text-[#4B6E10]" aria-hidden="true" />
+                  <span>Launching demo workspace...</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4 text-[#4B6E10]" aria-hidden="true" />
+                  <span>Try Interactive Demo</span>
+                </>
+              )}
+            </button>
+            <p className="text-center text-xs text-slate-500">
+              Isolated sandbox with sample enterprise data — no account required.
+            </p>
+          </div>
+        )}
       </div>
     </AuthLayout>
   );

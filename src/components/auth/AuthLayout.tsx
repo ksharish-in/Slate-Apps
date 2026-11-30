@@ -29,19 +29,42 @@ export function SlateBrandIcon({
   );
 }
 
-export function SlateWordmark({ dark = false }: { dark?: boolean }) {
+const WORDMARK_SIZE_CLASSES = {
+  sm: {
+    img: 'h-7 sm:h-8 w-auto',
+    darkBox: 'rounded-md bg-white px-2.5 py-1 shadow-xs ring-1 ring-white/15',
+    lightBox: 'rounded-md dark:bg-white dark:px-2.5 dark:py-1',
+  },
+  md: {
+    img: 'h-8 sm:h-9 w-auto',
+    darkBox: 'rounded-lg bg-white px-3 py-1.5 shadow-sm ring-1 ring-white/15',
+    lightBox: 'rounded-lg dark:bg-white dark:px-3 dark:py-1.5',
+  },
+  lg: {
+    img: 'h-9 sm:h-10 lg:h-11 xl:h-12 w-auto',
+    darkBox: 'rounded-lg bg-white px-3.5 py-2 shadow-sm ring-1 ring-white/15',
+    lightBox: 'rounded-lg dark:bg-white dark:px-3 dark:py-1.5',
+  },
+} as const;
+
+export function SlateWordmark({
+  dark = false,
+  size = 'md',
+}: {
+  dark?: boolean;
+  size?: 'sm' | 'md' | 'lg';
+}) {
+  const styles = WORDMARK_SIZE_CLASSES[size];
   return (
     <span
       className={`inline-flex items-center whitespace-nowrap shrink-0 ${
-        dark
-          ? 'rounded-md bg-white px-2.5 py-1.5 shadow-xs ring-1 ring-white/15'
-          : 'rounded-md dark:bg-white dark:px-2 dark:py-1'
+        dark ? styles.darkBox : styles.lightBox
       }`}
     >
       <img
         src={BRAND_LOGO_PATH}
         alt="Slate AI"
-        className="h-5 w-auto object-contain select-none"
+        className={`${styles.img} max-w-full object-contain select-none`}
         decoding="async"
       />
     </span>
@@ -86,11 +109,11 @@ export function AuthLayout({
           }}
         />
 
-        <div className="relative z-10 flex items-center justify-between">
-          <AppLink href="/login" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded">
-            <SlateWordmark dark />
+        <div className="relative z-10 flex items-center justify-between gap-4">
+          <AppLink href="/login" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-lg">
+            <SlateWordmark dark size="lg" />
           </AppLink>
-          <span className="text-xs tracking-wide text-slate-400">
+          <span className="text-xs tracking-wide text-slate-400 text-right">
             Unified Intelligence Platform
           </span>
         </div>
@@ -132,7 +155,7 @@ export function AuthLayout({
       <main className="flex min-h-screen flex-col justify-between px-6 py-10 sm:px-12 lg:min-h-0 lg:px-16 xl:px-24">
         <div className="flex items-center justify-between lg:hidden">
           <AppLink href="/login">
-            <SlateWordmark />
+            <SlateWordmark size="lg" />
           </AppLink>
         </div>
 

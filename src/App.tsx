@@ -9,7 +9,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { RouterProvider, useRouter } from './lib/router';
 import { useRouteSeo } from './lib/seo';
-import { SlateBrandIcon } from './components/auth/AuthLayout';
+import { SlateBrandIcon, SlateWordmark } from './components/auth/AuthLayout';
 import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
 import { InviteAcceptPage } from './pages/auth/InviteAcceptPage';
 import { LoginPage } from './pages/auth/LoginPage';
@@ -23,8 +23,11 @@ import { OnboardingPage } from './pages/onboarding/OnboardingPage';
 function FullScreenLoading() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F6F7F8] text-zinc-600 dark:bg-[#0B0D10] dark:text-zinc-400">
-      <div className="flex flex-col items-center gap-3">
-        <SlateBrandIcon size={36} className="rounded-lg shadow-sm" />
+      <div className="flex flex-col items-center gap-4">
+        <div className="flex items-center gap-3">
+          <SlateBrandIcon size={44} className="rounded-xl shadow-sm" />
+          <SlateWordmark size="lg" />
+        </div>
         <div className="flex items-center gap-2 text-sm">
           <Loader2 className="h-4 w-4 animate-spin text-[#4B6E10] dark:text-[#86BC25]" aria-hidden="true" />
           <span>Verifying session...</span>

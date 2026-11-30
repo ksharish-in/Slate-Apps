@@ -68,6 +68,8 @@ export interface SessionBootstrap {
   theme: ThemePreference;
   platformAdmin?: SessionPlatformAdminSummary;
   reviewAccess?: ReviewAccessStatus;
+  demoAccessEnabled?: boolean;
+  isDemoSession?: boolean;
 }
 
 export interface OrgMemberDetail {

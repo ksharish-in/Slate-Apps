@@ -47,6 +47,25 @@ function readJwtRole(token: string): string | null {
   }
 }
 
+function normalizeSupabaseBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    // Hosted Supabase project URLs are always the bare origin (e.g. https://<ref>.supabase.co).
+    // Strip accidentally pasted API paths such as /rest/v1, /auth/v1, /storage/v1, etc.
+    if (host.endsWith('.supabase.co') || host.endsWith('.supabase.in')) {
+      return parsed.origin;
+    }
+    const strippedPath = parsed.pathname
+      .replace(/\/+(rest|auth|storage|graphql|realtime|functions)\/v\d+\/?.*$/i, '')
+      .replace(/\/+$/, '');
+    return `${parsed.origin}${strippedPath}`;
+  } catch {
+    return trimmed;
+  }
+}
+
 const supabaseUrlSchema = z
   .string()
   .trim()
@@ -66,7 +85,8 @@ const supabaseUrlSchema = z
   .refine(
     (val) => !PLACEHOLDER_RE.test(val),
     'NEXT_PUBLIC_SUPABASE_URL still contains a placeholder value.',
-  );
+  )
+  .transform(normalizeSupabaseBaseUrl);
 
 const publishableKeySchema = z
   .string()

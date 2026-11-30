@@ -147,13 +147,13 @@ export function AppSidebar({
   const sidebarContent = (
     <div className="flex h-full flex-col bg-[#0C0E12] text-zinc-200 border-r border-white/[0.08]">
       {/* Brand Bar */}
-      <div className="flex h-[60px] items-center justify-between border-b border-white/[0.08] px-4 shrink-0">
+      <div className="flex h-[68px] items-center justify-between border-b border-white/[0.08] px-4 shrink-0">
         <button
           type="button"
           onClick={() => handleSelect('/command-center')}
-          className="rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25]/60"
+          className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25]/60"
         >
-          <SlateWordmark dark />
+          <SlateWordmark dark size="md" />
         </button>
         <button
           type="button"
@@ -226,7 +226,7 @@ export function AppSidebar({
       <div className="border-t border-white/[0.08] px-4 py-3 text-[11px] text-zinc-500 shrink-0">
         <div className="flex items-center justify-between">
           <span className="inline-flex items-center gap-2">
-            <SlateBrandIcon size={16} className="rounded-[4px]" />
+            <SlateBrandIcon size={22} className="rounded-[5px]" />
             <span>Slate AI Platform</span>
           </span>
           <span className="font-mono text-[10px] text-zinc-600">RLS Active</span>

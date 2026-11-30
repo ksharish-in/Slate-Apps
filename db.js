@@ -15,11 +15,27 @@ import 'dotenv/config';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = (
+const rawSupabaseUrl = (
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
   process.env.SUPABASE_URL ||
   ''
 ).trim();
+
+const supabaseUrl = (() => {
+  if (!rawSupabaseUrl) return '';
+  try {
+    const parsed = new URL(rawSupabaseUrl);
+    if (
+      parsed.hostname.toLowerCase().endsWith('.supabase.co') ||
+      parsed.hostname.toLowerCase().endsWith('.supabase.in')
+    ) {
+      return parsed.origin;
+    }
+    return rawSupabaseUrl.replace(/\/+$/, '');
+  } catch {
+    return rawSupabaseUrl;
+  }
+})();
 
 const supabaseKey = (
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||

@@ -59,6 +59,7 @@ import { loadCommandCenterData, searchWorkspaceRecords } from './command-center'
 import {
   buildReviewSessionBootstrap,
   getReviewAccessStatus,
+  isDemoAccessEnabled,
   registerReviewModeRoutes,
   verifyReviewBearerToken,
 } from './review-mode';
@@ -288,14 +289,14 @@ export function createApiApp(): Express {
   // Session Bootstrap
   // --------------------------------------------------------------------------
   app.get('/api/auth/session', async (req: Request, res: Response) => {
+    const activeSandboxPrincipal = verifyReviewBearerToken(req);
+    if (activeSandboxPrincipal) {
+      res.status(200).json(buildReviewSessionBootstrap(activeSandboxPrincipal));
+      return;
+    }
+
     const configStatus = getSupabaseConfigStatus();
     if (!configStatus.publicReady) {
-      const reviewPrincipal = verifyReviewBearerToken(req);
-      if (reviewPrincipal) {
-        res.status(200).json(buildReviewSessionBootstrap(reviewPrincipal));
-        return;
-      }
-
       res.status(200).json({
         authenticated: false,
         configured: false,
@@ -310,6 +311,8 @@ export function createApiApp(): Express {
         theme: 'system',
         platformAdmin: { isPlatformAdmin: false, role: null },
         reviewAccess: getReviewAccessStatus(false),
+        demoAccessEnabled: isDemoAccessEnabled(),
+        isDemoSession: false,
       });
       return;
     }
@@ -317,7 +320,11 @@ export function createApiApp(): Express {
     try {
       const supabase = createSupabaseForExpress(req, res);
       const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
-      res.status(200).json(bootstrap);
+      res.status(200).json({
+        ...bootstrap,
+        demoAccessEnabled: isDemoAccessEnabled(),
+        isDemoSession: false,
+      });
     } catch (err) {
       sendApiError(res, err);
     }
