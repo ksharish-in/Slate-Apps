@@ -179,9 +179,72 @@ export const ALL_COMMAND_CENTER_ROUTES: ReadonlyArray<NavRouteItem> = [
 export const PRIMARY_NAV_ITEMS = APP_NAVIGATION.filter((item) => item.group === 'primary');
 export const SECONDARY_NAV_ITEMS = APP_NAVIGATION.filter((item) => item.group === 'secondary');
 
+const DASHBOARD_PATH_ALIASES: Record<string, string> = {
+  '/dashboard': '/command-center',
+  '/overview': '/command-center',
+  '/home': '/command-center',
+  '/command-center/overview': '/command-center',
+  '/command-center/dashboard': '/command-center',
+  '/ask': '/command-center/ask',
+  '/ask-slate': '/command-center/ask',
+  '/command-center/ask-slate': '/command-center/ask',
+  '/agents': '/command-center/agents',
+  '/ai-agents': '/command-center/agents',
+  '/command-center/ai-agents': '/command-center/agents',
+  '/vault': '/command-center/vault',
+  '/scout': '/command-center/scout',
+  '/signal': '/command-center/signal',
+  '/pulse': '/command-center/pulse',
+  '/flow': '/command-center/flow',
+  '/verify': '/command-center/verify',
+  '/tasks': '/command-center/tasks',
+  '/approvals': '/command-center/approvals',
+  '/reports': '/command-center/reports',
+  '/integrations': '/command-center/integrations',
+  '/settings': '/command-center/settings',
+  '/org-admin': '/command-center/settings',
+  '/organization': '/command-center/settings',
+  '/billing': '/command-center/billing',
+  '/plans': '/command-center/billing',
+  '/subscription': '/command-center/billing',
+  '/platform-admin': '/command-center/platform-admin',
+  '/admin': '/command-center/platform-admin',
+  '/super-admin': '/command-center/platform-admin',
+};
+
+/**
+ * Resolves any dashboard URL (canonical `/command-center/*`, alias like `/command-center/ask-slate`,
+ * or top-level shorthand like `/vault`, `/pulse`, `/settings`, `/billing`, `/dashboard`) to its
+ * canonical `/command-center/*` path. Returns `null` for non-dashboard paths (e.g. `/login`).
+ */
+export function resolveCommandCenterPathAlias(pathname: string): string | null {
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname || '/';
+  if (normalized === '/command-center') {
+    return '/command-center';
+  }
+  if (DASHBOARD_PATH_ALIASES[normalized]) {
+    return DASHBOARD_PATH_ALIASES[normalized];
+  }
+  // Handle nested subpaths under aliases (e.g. /vault/doc-123 -> /command-center/vault)
+  for (const [alias, canonical] of Object.entries(DASHBOARD_PATH_ALIASES)) {
+    if (normalized.startsWith(`${alias}/`)) {
+      return canonical;
+    }
+  }
+  if (normalized.startsWith('/command-center/')) {
+    const matched = ALL_COMMAND_CENTER_ROUTES.find(
+      (item) =>
+        item.path !== '/command-center' &&
+        (normalized === item.path || normalized.startsWith(`${item.path}/`)),
+    );
+    return matched ? matched.path : '/command-center';
+  }
+  return null;
+}
+
 export function resolveNavItemByPath(pathname: string): NavRouteItem {
-  const normalized = pathname.replace(/\/+$/, '') || '/command-center';
-  const match = ALL_COMMAND_CENTER_ROUTES.find((item) => item.path === normalized);
+  const canonical = resolveCommandCenterPathAlias(pathname) ?? '/command-center';
+  const match = ALL_COMMAND_CENTER_ROUTES.find((item) => item.path === canonical);
   return match ?? APP_NAVIGATION[0];
 }
 

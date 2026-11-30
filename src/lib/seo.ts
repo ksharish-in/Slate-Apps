@@ -90,6 +90,13 @@ const ROUTE_SEO_MAP: Record<string, RouteSeoConfig> = {
     keywords: `Slate AI command center, executive briefing, ${DEFAULT_KEYWORDS}`,
     indexable: false,
   },
+  '/command-center/ask': {
+    title: 'Ask Slate – Conversational AI Assistant | Slate AI',
+    description:
+      'Query organizational knowledge, receive source-grounded citations, and review governed AI action proposals with Ask Slate.',
+    keywords: 'Ask Slate, enterprise AI assistant, source citations, governed AI actions',
+    indexable: false,
+  },
   '/command-center/ask-slate': {
     title: 'Ask Slate – Conversational AI Assistant | Slate AI',
     description:

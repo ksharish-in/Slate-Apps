@@ -108,7 +108,11 @@ export function SignupPage() {
       const { token, session: nextSession } = await slateApi.loginDemo();
       setReviewAuthToken(token);
       applySession(nextSession);
-      navigate('/command-center', { replace: true });
+      const target =
+        nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
+          ? nextParam
+          : '/command-center';
+      navigate(target, { replace: true });
     } catch (err) {
       setError(
         err instanceof ClientApiError

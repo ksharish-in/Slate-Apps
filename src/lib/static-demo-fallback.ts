@@ -51,10 +51,33 @@ const DEMO_PERMISSIONS = [
   'billing.manage',
 ];
 
+const STATIC_DEMO_COOKIE_NAME = 'slate_static_demo_sandbox';
+
 let staticDemoActive = false;
 
+function hasStaticDemoCookie(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.cookie
+    .split(';')
+    .some((part) => part.trim() === `${STATIC_DEMO_COOKIE_NAME}=1`);
+}
+
+function writeStaticDemoCookie(enabled: boolean): void {
+  if (typeof document === 'undefined') return;
+  const secureAttr =
+    typeof window !== 'undefined' && window.location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = enabled
+    ? `${STATIC_DEMO_COOKIE_NAME}=1; Path=/; Max-Age=7200; SameSite=Lax${secureAttr}`
+    : `${STATIC_DEMO_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax${secureAttr}`;
+}
+
 export function isStaticDemoFallbackActive(): boolean {
-  return staticDemoActive;
+  if (staticDemoActive) return true;
+  if (hasStaticDemoCookie()) {
+    staticDemoActive = true;
+    return true;
+  }
+  return false;
 }
 
 export function enableStaticDemoFallback(): {
@@ -64,6 +87,7 @@ export function enableStaticDemoFallback(): {
   session: SessionBootstrap;
 } {
   staticDemoActive = true;
+  writeStaticDemoCookie(true);
   const ttlSeconds = 2 * 60 * 60;
   return {
     token: 'static-demo-sandbox',
@@ -75,6 +99,7 @@ export function enableStaticDemoFallback(): {
 
 export function disableStaticDemoFallback(): void {
   staticDemoActive = false;
+  writeStaticDemoCookie(false);
 }
 
 function nowIso(offsetMinutes = 0): string {

@@ -250,13 +250,69 @@ function signReviewToken(principal: VerifiedReviewPrincipal): {
   };
 }
 
+const SANDBOX_COOKIE_NAME = 'slate_sandbox_session';
+
+function isHttpsReq(req: Request): boolean {
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  if (typeof forwardedProto === 'string') {
+    return forwardedProto.split(',')[0].trim().toLowerCase() === 'https';
+  }
+  return req.secure;
+}
+
+function readSandboxCookie(req: Request): string | null {
+  const raw = req.headers.cookie;
+  if (typeof raw !== 'string' || !raw) return null;
+  for (const segment of raw.split(';')) {
+    const idx = segment.indexOf('=');
+    if (idx === -1) continue;
+    const key = segment.slice(0, idx).trim();
+    if (key === SANDBOX_COOKIE_NAME) {
+      const val = segment.slice(idx + 1).trim();
+      return val ? decodeURIComponent(val) : null;
+    }
+  }
+  return null;
+}
+
+function setSandboxSessionCookie(req: Request, res: Response, token: string, maxAgeSeconds: number): void {
+  const secure = isHttpsReq(req);
+  const parts = [
+    `${SANDBOX_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+    `SameSite=${secure ? 'None' : 'Lax'}`,
+  ];
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
+  }
+  const serialized = parts.join('; ');
+  const existing = res.getHeader('Set-Cookie');
+  const nextCookies = Array.isArray(existing)
+    ? [...existing.map(String), serialized]
+    : existing
+      ? [String(existing), serialized]
+      : [serialized];
+  res.setHeader('Set-Cookie', nextCookies);
+}
+
+function clearSandboxSessionCookie(req: Request, res: Response): void {
+  setSandboxSessionCookie(req, res, '', 0);
+}
+
 export function verifyReviewBearerToken(req: Request): VerifiedReviewPrincipal | null {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  let rawToken: string | null = null;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    rawToken = authHeader.slice(7).trim();
+  } else {
+    rawToken = readSandboxCookie(req);
+  }
+  if (!rawToken) {
     return null;
   }
 
-  const rawToken = authHeader.slice(7).trim();
   const parts = rawToken.split('.');
   if (parts.length !== 3 || parts[0] !== 'v1') {
     return null;
@@ -1859,6 +1915,7 @@ export function registerReviewModeRoutes(app: Express): void {
     };
     const issued = signReviewToken(principal);
     const session = buildReviewSessionBootstrap(principal);
+    setSandboxSessionCookie(req, res, issued.token, issued.ttlSeconds);
 
     res.status(201).json({
       token: issued.token,
@@ -1949,6 +2006,7 @@ export function registerReviewModeRoutes(app: Express): void {
     };
     const issued = signReviewToken(principal);
     const session = buildReviewSessionBootstrap(principal);
+    setSandboxSessionCookie(req, res, issued.token, issued.ttlSeconds);
     res.status(200).json({
       token: issued.token,
       expiresAt: issued.expiresAt,
@@ -2010,6 +2068,7 @@ export function registerReviewModeRoutes(app: Express): void {
     };
     const issued = signReviewToken(principal);
     const session = buildReviewSessionBootstrap(principal);
+    setSandboxSessionCookie(req, res, issued.token, issued.ttlSeconds);
     res.status(200).json({
       token: issued.token,
       expiresAt: issued.expiresAt,
@@ -2047,6 +2106,7 @@ export function registerReviewModeRoutes(app: Express): void {
       // --- Auth Logout ---
       if (method === 'POST' && path === '/auth/logout') {
         revokedTokenIds.add(principal.tokenId);
+        clearSandboxSessionCookie(req, res);
         res.status(200).json({ ok: true });
         return;
       }

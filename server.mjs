@@ -21282,12 +21282,59 @@ function signReviewToken(principal) {
     ttlSeconds
   };
 }
+var SANDBOX_COOKIE_NAME = "slate_sandbox_session";
+function isHttpsReq(req) {
+  const forwardedProto = req.headers["x-forwarded-proto"];
+  if (typeof forwardedProto === "string") {
+    return forwardedProto.split(",")[0].trim().toLowerCase() === "https";
+  }
+  return req.secure;
+}
+function readSandboxCookie(req) {
+  const raw = req.headers.cookie;
+  if (typeof raw !== "string" || !raw) return null;
+  for (const segment of raw.split(";")) {
+    const idx = segment.indexOf("=");
+    if (idx === -1) continue;
+    const key = segment.slice(0, idx).trim();
+    if (key === SANDBOX_COOKIE_NAME) {
+      const val = segment.slice(idx + 1).trim();
+      return val ? decodeURIComponent(val) : null;
+    }
+  }
+  return null;
+}
+function setSandboxSessionCookie(req, res, token, maxAgeSeconds) {
+  const secure = isHttpsReq(req);
+  const parts = [
+    `${SANDBOX_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+    `SameSite=${secure ? "None" : "Lax"}`
+  ];
+  if (secure) {
+    parts.push("Secure", "Partitioned");
+  }
+  const serialized = parts.join("; ");
+  const existing = res.getHeader("Set-Cookie");
+  const nextCookies = Array.isArray(existing) ? [...existing.map(String), serialized] : existing ? [String(existing), serialized] : [serialized];
+  res.setHeader("Set-Cookie", nextCookies);
+}
+function clearSandboxSessionCookie(req, res) {
+  setSandboxSessionCookie(req, res, "", 0);
+}
 function verifyReviewBearerToken(req) {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+  let rawToken = null;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    rawToken = authHeader.slice(7).trim();
+  } else {
+    rawToken = readSandboxCookie(req);
+  }
+  if (!rawToken) {
     return null;
   }
-  const rawToken = authHeader.slice(7).trim();
   const parts = rawToken.split(".");
   if (parts.length !== 3 || parts[0] !== "v1") {
     return null;
@@ -22659,6 +22706,7 @@ function registerReviewModeRoutes(app) {
     };
     const issued = signReviewToken(principal);
     const session = buildReviewSessionBootstrap(principal);
+    setSandboxSessionCookie(req, res, issued.token, issued.ttlSeconds);
     res.status(201).json({
       token: issued.token,
       expiresAt: issued.expiresAt,
@@ -22738,6 +22786,7 @@ function registerReviewModeRoutes(app) {
     };
     const issued = signReviewToken(principal);
     const session = buildReviewSessionBootstrap(principal);
+    setSandboxSessionCookie(req, res, issued.token, issued.ttlSeconds);
     res.status(200).json({
       token: issued.token,
       expiresAt: issued.expiresAt,
@@ -22793,6 +22842,7 @@ function registerReviewModeRoutes(app) {
     };
     const issued = signReviewToken(principal);
     const session = buildReviewSessionBootstrap(principal);
+    setSandboxSessionCookie(req, res, issued.token, issued.ttlSeconds);
     res.status(200).json({
       token: issued.token,
       expiresAt: issued.expiresAt,
@@ -22816,6 +22866,7 @@ function registerReviewModeRoutes(app) {
     try {
       if (method === "POST" && path2 === "/auth/logout") {
         revokedTokenIds.add(principal.tokenId);
+        clearSandboxSessionCookie(req, res);
         res.status(200).json({ ok: true });
         return;
       }
@@ -24258,7 +24309,7 @@ function createApiApp() {
       googleOAuthEnabled: isGoogleOAuthConfigured()
     });
   });
-  app.get("/auth/callback", async (req, res) => {
+  app.get(["/auth/callback", "/auth/confirm", "/auth/verify"], async (req, res) => {
     const status = getSupabaseConfigStatus();
     if (!status.publicReady) {
       res.redirect("/login?error=auth_not_configured");
@@ -25161,7 +25212,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     app.use(express2.static(DIST_DIR));
-    app.get("*", (_req, res) => {
+    app.get("*", (req, res) => {
+      if (req.path.startsWith("/api/")) {
+        res.status(404).json({
+          error: {
+            code: "NOT_FOUND",
+            message: `API route not found: ${req.method} ${req.path}`
+          }
+        });
+        return;
+      }
       const indexPath = path.join(DIST_DIR, "index.html");
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);

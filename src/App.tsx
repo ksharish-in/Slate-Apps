@@ -5,6 +5,7 @@
 
 import React, { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
+import { resolveCommandCenterPathAlias } from '../lib/supabase/navigation';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { RouterProvider, useRouter } from './lib/router';
@@ -49,6 +50,16 @@ function hasSupabaseAuthHash(): boolean {
   );
 }
 
+function hasAuthCallbackParams(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return Boolean(
+    params.get('code') ||
+      params.get('token_hash') ||
+      params.get('error') ||
+      params.get('error_description'),
+  );
+}
+
 function AppRoutes() {
   const { session, loading } = useAuth();
   const { pathname, search, navigate } = useRouter();
@@ -56,14 +67,18 @@ function AppRoutes() {
   const normalizedPath =
     pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname || '/';
 
-  useRouteSeo(normalizedPath);
-
   const isCallbackRoute =
     normalizedPath === '/auth/callback' ||
     normalizedPath === '/auth/confirm' ||
     normalizedPath === '/auth/verify' ||
-    normalizedPath === '/verify' ||
+    (normalizedPath === '/verify' && (hasAuthCallbackParams(search) || hasSupabaseAuthHash())) ||
     (normalizedPath === '/' && hasSupabaseAuthHash());
+
+  const resolvedDashboardPath = isCallbackRoute
+    ? null
+    : resolveCommandCenterPathAlias(normalizedPath);
+
+  useRouteSeo(resolvedDashboardPath ?? normalizedPath);
 
   const isAuthGuestRoute =
     normalizedPath === '/login' ||
@@ -74,7 +89,7 @@ function AppRoutes() {
     normalizedPath === '/sign-up' ||
     normalizedPath === '/review-login';
   const isProtectedRoute =
-    normalizedPath === '/onboarding' || normalizedPath.startsWith('/command-center');
+    normalizedPath === '/onboarding' || resolvedDashboardPath !== null;
 
   useEffect(() => {
     if (loading || !session || isCallbackRoute) return;
@@ -93,29 +108,54 @@ function AppRoutes() {
 
     // Protected route guard
     if (isProtectedRoute && !session.authenticated) {
-      const next = encodeURIComponent(`${normalizedPath}${search}`);
+      const targetPath = resolvedDashboardPath ?? normalizedPath;
+      const next = encodeURIComponent(`${targetPath}${search}`);
       const authTarget = session.reviewAccess?.available ? '/review-login' : '/login';
       navigate(`${authTarget}?next=${next}`, { replace: true });
       return;
     }
 
     // Force onboarding when authenticated user has no organizations yet
-    if (
-      normalizedPath.startsWith('/command-center') &&
-      session.authenticated &&
-      session.needsOnboarding
-    ) {
+    if (resolvedDashboardPath !== null && session.authenticated && session.needsOnboarding) {
       navigate('/onboarding', { replace: true });
+      return;
+    }
+
+    // Canonicalize shorthand or alias dashboard URLs (e.g. /vault -> /command-center/vault)
+    if (
+      resolvedDashboardPath !== null &&
+      resolvedDashboardPath !== normalizedPath &&
+      session.authenticated &&
+      !session.needsOnboarding
+    ) {
+      navigate(`${resolvedDashboardPath}${search}`, { replace: true });
       return;
     }
 
     // Redirect already-authenticated users away from login/signup/register/review-login
     if (isAuthGuestRoute && session.authenticated) {
-      navigate(session.needsOnboarding ? '/onboarding' : '/command-center', {
-        replace: true,
-      });
+      if (session.needsOnboarding) {
+        navigate('/onboarding', { replace: true });
+      } else {
+        const nextParam = new URLSearchParams(search).get('next');
+        const safeNext =
+          nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
+            ? resolveCommandCenterPathAlias(nextParam.split('?')[0]) ?? nextParam
+            : '/command-center';
+        navigate(safeNext, { replace: true });
+      }
     }
-  }, [loading, session, normalizedPath, search, isCallbackRoute, isProtectedRoute, isAuthGuestRoute, navigate]);
+  }, [
+    loading,
+    session,
+    normalizedPath,
+    resolvedDashboardPath,
+    search,
+    isCallbackRoute,
+    isProtectedRoute,
+    isAuthGuestRoute,
+    navigate,
+  ]);
 
   if (isCallbackRoute) {
     return <AuthCallbackPage />;
@@ -129,6 +169,14 @@ function AppRoutes() {
   const inviteMatch = normalizedPath.match(/^\/invite\/([^/]+)$/);
   if (inviteMatch?.[1]) {
     return <InviteAcceptPage token={decodeURIComponent(inviteMatch[1])} />;
+  }
+
+  if (resolvedDashboardPath !== null) {
+    return session?.authenticated && !session.needsOnboarding ? (
+      <CommandCenterPage />
+    ) : (
+      <FullScreenLoading />
+    );
   }
 
   switch (normalizedPath) {
@@ -153,19 +201,9 @@ function AppRoutes() {
       return <ResetPasswordPage />;
     case '/onboarding':
       return session?.authenticated ? <OnboardingPage /> : <FullScreenLoading />;
-    case '/command-center':
-      return session?.authenticated && !session.needsOnboarding ? (
-        <CommandCenterPage />
-      ) : (
-        <FullScreenLoading />
-      );
     default:
-      if (normalizedPath.startsWith('/command-center')) {
-        return session?.authenticated && !session.needsOnboarding ? (
-          <CommandCenterPage />
-        ) : (
-          <FullScreenLoading />
-        );
+      if (session?.authenticated) {
+        return session.needsOnboarding ? <OnboardingPage /> : <CommandCenterPage />;
       }
       return <LoginPage />;
   }
