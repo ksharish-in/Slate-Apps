@@ -14,12 +14,20 @@
 
 @layer base {
   html,
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  html,
   body {
     font-family: var(--font-sans);
     background-color: #f6f7f8;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-text-size-adjust: 100%;
   }
 
   html.dark,
@@ -34,6 +42,27 @@
   h4 {
     font-family: var(--font-display);
     text-wrap: balance;
+  }
+}
+
+/* Prevent iOS/iPadOS/mobile browser auto-zoom & horizontal layout expansion on input focus */
+@media (max-width: 1023px), (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  textarea,
+  select {
+    font-size: 16px;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  select {
+    min-height: 2.25rem;
+    line-height: 1.35;
+  }
+
+  textarea {
+    line-height: 1.45;
   }
 }
 

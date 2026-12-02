@@ -235,7 +235,7 @@ export function CommandCenterPage() {
   });
 
   return (
-    <div className="min-h-screen bg-[#F6F7F8] text-zinc-900 dark:bg-[#0B0D10] dark:text-zinc-100">
+    <div className="min-h-screen w-full overflow-x-clip bg-[#F6F7F8] text-zinc-900 dark:bg-[#0B0D10] dark:text-zinc-100">
       <AppSidebar
         activeSectionId={activeRoute.id}
         permissions={session.permissions}
@@ -246,7 +246,7 @@ export function CommandCenterPage() {
         onNavigate={(path) => navigate(path)}
       />
 
-      <div className="flex min-h-screen flex-col lg:pl-64">
+      <div className="flex min-h-screen min-w-0 flex-col lg:pl-64">
         <AppHeader
           user={session.user}
           organizations={session.organizations}
@@ -264,8 +264,8 @@ export function CommandCenterPage() {
           onLogout={handleLogout}
         />
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="space-y-6">
+        <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          <div className="min-w-0 space-y-6">
             {error && <FeedbackBanner variant="error" message={error} />}
 
             {commandData?.migrationPending && (

@@ -348,7 +348,7 @@ export function OnboardingPage() {
   );
 
   return (
-    <div className="min-h-screen bg-[#F6F7F8] text-zinc-900 dark:bg-[#0B0D10] dark:text-zinc-100">
+    <div className="min-h-screen w-full overflow-x-clip bg-[#F6F7F8] text-zinc-900 dark:bg-[#0B0D10] dark:text-zinc-100">
       {/* Desktop Fixed Dashboard Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 lg:block">{sidebarContent}</aside>
 
@@ -365,7 +365,7 @@ export function OnboardingPage() {
       )}
 
       {/* Main Dashboard Shell Container */}
-      <div className="flex min-h-screen flex-col lg:pl-64">
+      <div className="flex min-h-screen min-w-0 flex-col lg:pl-64">
         {/* Sticky Dashboard Top Header */}
         <header className="sticky top-0 z-30 flex h-[60px] w-full items-center justify-between gap-2 border-b border-zinc-200 bg-white/95 px-3 backdrop-blur-sm sm:gap-3 sm:px-5 lg:px-8 dark:border-zinc-800 dark:bg-[#11141A]/95">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">

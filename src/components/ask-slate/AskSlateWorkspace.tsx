@@ -15,6 +15,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  ArrowDown,
   ArrowUpRight,
   BookOpen,
   Check,
@@ -51,6 +52,7 @@ import {
   ClientApiError,
   slateApi,
   type AiActionCommand,
+  type AiSendMessageResponse,
   type AiStatusResponse,
 } from '../../lib/api';
 import { FeedbackBanner } from '../ui/FeedbackBanner';
@@ -273,7 +275,7 @@ function ActionProposalCard({
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
             placeholder="Optional rejection reason..."
-            className="h-8 min-w-[200px] flex-1 rounded border border-zinc-300 bg-white px-2.5 text-xs text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            className="h-8 min-w-0 w-full sm:w-auto sm:min-w-[200px] flex-1 rounded border border-zinc-300 bg-white px-2.5 text-xs text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
           />
           <button
             type="button"
@@ -417,25 +419,109 @@ function ActionProposalCard({
   );
 }
 
-function FormattedProse({ text }: { text: string }) {
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const tokens: React.ReactNode[] = [];
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      tokens.push(
+        <strong key={`b-${keyIdx++}`} className="font-semibold text-zinc-950 dark:text-zinc-50">
+          {token.slice(2, -2)}
+        </strong>,
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      tokens.push(
+        <code
+          key={`c-${keyIdx++}`}
+          className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[12px] text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+        >
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else {
+      tokens.push(token);
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    tokens.push(text.slice(lastIndex));
+  }
+  return tokens;
+}
+
+function FormattedProse({ text, isStreaming = false }: { text: string; isStreaming?: boolean }) {
   const blocks = useMemo(() => text.split(/\n{2,}/).filter((b) => b.trim().length > 0), [text]);
+  const cursor = isStreaming ? (
+    <span
+      aria-hidden="true"
+      className="ml-1 inline-block h-[1.05em] w-[2px] translate-y-[2px] animate-pulse rounded-full bg-[#86BC25]"
+    />
+  ) : null;
+
   return (
-    <div className="space-y-2.5 text-sm leading-relaxed text-zinc-800 dark:text-zinc-200">
+    <div className="space-y-2.5 text-sm leading-relaxed text-zinc-800 break-words dark:text-zinc-200">
       {blocks.map((block, idx) => {
-        const lines = block.split('\n');
-        const isBulletList = lines.every((l) => /^\s*[-*•]\s+/.test(l));
+        const isLastBlock = idx === blocks.length - 1;
+        const lines = block.split('\n').filter((l) => l.length > 0);
+        const isBulletList = lines.length > 0 && lines.every((l) => /^\s*[-*•]\s+/.test(l));
+        const isNumberedList = lines.length > 0 && lines.every((l) => /^\s*\d+\.\s+/.test(l));
+
         if (isBulletList) {
           return (
-            <ul key={idx} className="list-disc space-y-1 pl-5">
+            <ul key={idx} className="list-disc space-y-1.5 pl-5">
               {lines.map((line, li) => (
-                <li key={li}>{line.replace(/^\s*[-*•]\s+/, '')}</li>
+                <li key={li}>
+                  {renderInlineMarkdown(line.replace(/^\s*[-*•]\s+/, ''))}
+                  {isLastBlock && li === lines.length - 1 ? cursor : null}
+                </li>
               ))}
             </ul>
           );
         }
+
+        if (isNumberedList) {
+          return (
+            <ol key={idx} className="list-decimal space-y-1.5 pl-5">
+              {lines.map((line, li) => (
+                <li key={li}>
+                  {renderInlineMarkdown(line.replace(/^\s*\d+\.\s+/, ''))}
+                  {isLastBlock && li === lines.length - 1 ? cursor : null}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+
+        if (lines.length === 1 && /^#{1,3}\s+/.test(lines[0])) {
+          return (
+            <h3
+              key={idx}
+              className="pt-1 text-sm font-semibold tracking-tight text-zinc-950 dark:text-zinc-50"
+            >
+              {renderInlineMarkdown(lines[0].replace(/^#{1,3}\s+/, ''))}
+              {isLastBlock ? cursor : null}
+            </h3>
+          );
+        }
+
         return (
           <p key={idx} className="whitespace-pre-wrap">
-            {block}
+            {lines.map((line, li) => (
+              <React.Fragment key={li}>
+                {li > 0 && <br />}
+                {renderInlineMarkdown(line)}
+              </React.Fragment>
+            ))}
+            {isLastBlock ? cursor : null}
           </p>
         );
       })}
@@ -515,7 +601,13 @@ export function AskSlateWorkspace({
   const [loadingInit, setLoadingInit] = useState(true);
   const [loadingThread, setLoadingThread] = useState(false);
   const [sending, setSending] = useState(false);
+  const [streamingStage, setStreamingStage] = useState<'idle' | 'thinking' | 'streaming'>('idle');
   const [streamingDraft, setStreamingDraft] = useState('');
+  const [streamingMeta, setStreamingMeta] = useState<{
+    summary?: string;
+    confidence?: string;
+  } | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -524,7 +616,42 @@ export function AskSlateWorkspace({
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const threadContainerRef = useRef<HTMLDivElement | null>(null);
+  const userScrolledUpRef = useRef(false);
+
+  // Smooth line-by-line progressive reveal engine refs
+  const targetStreamTextRef = useRef('');
+  const rawDeltaBufferRef = useRef('');
+  const revealedLengthRef = useRef(0);
+  const revealTimerRef = useRef<number | null>(null);
+  const pendingCompletionRef = useRef<AiSendMessageResponse | null>(null);
+  const optimisticUserIdRef = useRef<string | null>(null);
+  const stopRequestedRef = useRef(false);
+
+  const clearRevealTimer = useCallback(() => {
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+  }, []);
+
+  const scrollThreadToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const container = threadContainerRef.current;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior,
+    });
+  }, []);
+
+  const handleThreadScroll = useCallback(() => {
+    const container = threadContainerRef.current;
+    if (!container) return;
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    const nearBottom = distanceFromBottom < 72;
+    userScrolledUpRef.current = !nearBottom;
+    setShowScrollToBottom(!nearBottom);
+  }, []);
 
   const refreshStatusAndExecutions = useCallback(async () => {
     try {
@@ -542,33 +669,145 @@ export function AskSlateWorkspace({
     }
   }, []);
 
-  const loadConversation = useCallback(async (conversationId: string) => {
-    setLoadingThread(true);
-    setError(null);
-    try {
-      const detail = await slateApi.getAiConversation(conversationId);
-      setActiveConversationId(detail.conversation.id);
-      setMessages(detail.messages);
-      setActions(detail.actions);
-      if (detail.conversation.model_id) {
-        setSelectedModelId(detail.conversation.model_id);
+  const commitCompletedResponse = useCallback(
+    (payload: AiSendMessageResponse, truncatedContent?: string) => {
+      const assistantMessage =
+        typeof truncatedContent === 'string'
+          ? { ...payload.assistantMessage, content: truncatedContent }
+          : payload.assistantMessage;
+
+      setStreamingDraft('');
+      setStreamingMeta(null);
+      setStreamingStage('idle');
+      setSending(false);
+      pendingCompletionRef.current = null;
+      const optId = optimisticUserIdRef.current;
+      optimisticUserIdRef.current = null;
+
+      setMessages((prev) => {
+        const withoutDupes = prev.filter(
+          (m) =>
+            m.id !== optId &&
+            m.id !== payload.userMessage.id &&
+            m.id !== assistantMessage.id,
+        );
+        return [...withoutDupes, payload.userMessage, assistantMessage];
+      });
+      if (payload.actions.length > 0) {
+        setActions((prev) => [...prev, ...payload.actions]);
       }
-      setMobileHistoryOpen(false);
-    } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : 'Unable to open conversation.');
-    } finally {
-      setLoadingThread(false);
-    }
-  }, []);
+
+      void Promise.all([
+        slateApi.listAiConversations(),
+        refreshStatusAndExecutions(),
+      ])
+        .then(([convRes]) => {
+          setConversations(convRes.conversations);
+        })
+        .catch(() => {
+          // Non-fatal background refresh
+        });
+    },
+    [refreshStatusAndExecutions],
+  );
+
+  const scheduleRevealStep = useCallback(() => {
+    if (revealTimerRef.current !== null || stopRequestedRef.current) return;
+
+    const step = () => {
+      revealTimerRef.current = null;
+      if (stopRequestedRef.current) return;
+
+      const fullText = targetStreamTextRef.current;
+      const currentLen = revealedLengthRef.current;
+
+      if (currentLen >= fullText.length) {
+        if (pendingCompletionRef.current) {
+          commitCompletedResponse(pendingCompletionRef.current);
+        }
+        return;
+      }
+
+      const remaining = fullText.slice(currentLen);
+      const newlineIdx = remaining.indexOf('\n');
+      const baseChunk = remaining.length > 900 ? 18 : remaining.length > 400 ? 12 : 7;
+
+      let advance = Math.min(baseChunk, remaining.length);
+      let crossedLineBreak = false;
+      let crossedParagraphBreak = false;
+
+      if (newlineIdx >= 0 && newlineIdx <= advance + 6) {
+        // Land cleanly right on the line break for authentic line-by-line cadence
+        advance = newlineIdx + 1;
+        crossedLineBreak = true;
+        if (remaining[advance] === '\n') {
+          advance += 1;
+          crossedParagraphBreak = true;
+        }
+      } else if (advance < remaining.length) {
+        // Snap forward slightly to the next space so whole words appear cleanly
+        const nextSpace = remaining.indexOf(' ', advance);
+        if (nextSpace >= 0 && nextSpace - advance <= 8) {
+          advance = nextSpace + 1;
+        }
+      }
+
+      const nextLen = Math.min(fullText.length, currentLen + Math.max(1, advance));
+      revealedLengthRef.current = nextLen;
+      setStreamingStage('streaming');
+      setStreamingDraft(fullText.slice(0, nextLen));
+
+      const nextDelayMs = crossedParagraphBreak ? 135 : crossedLineBreak ? 80 : 22;
+      revealTimerRef.current = window.setTimeout(step, nextDelayMs);
+    };
+
+    revealTimerRef.current = window.setTimeout(step, 20);
+  }, [commitCompletedResponse]);
+
+  const loadConversation = useCallback(
+    async (conversationId: string) => {
+      clearRevealTimer();
+      abortControllerRef.current?.abort();
+      pendingCompletionRef.current = null;
+      setSending(false);
+      setStreamingStage('idle');
+      setStreamingDraft('');
+      setStreamingMeta(null);
+      setLoadingThread(true);
+      setError(null);
+      try {
+        const detail = await slateApi.getAiConversation(conversationId);
+        setActiveConversationId(detail.conversation.id);
+        setMessages(detail.messages);
+        setActions(detail.actions);
+        if (detail.conversation.model_id) {
+          setSelectedModelId(detail.conversation.model_id);
+        }
+        setMobileHistoryOpen(false);
+        userScrolledUpRef.current = false;
+        setShowScrollToBottom(false);
+      } catch (err) {
+        setError(err instanceof ClientApiError ? err.message : 'Unable to open conversation.');
+      } finally {
+        setLoadingThread(false);
+      }
+    },
+    [clearRevealTimer],
+  );
 
   // Initial load on mount or org/workspace change
   useEffect(() => {
     let cancelled = false;
+    clearRevealTimer();
     setLoadingInit(true);
     setError(null);
     setActiveConversationId(null);
     setMessages([]);
     setActions([]);
+    setStreamingDraft('');
+    setStreamingMeta(null);
+    setStreamingStage('idle');
+    setSending(false);
 
     Promise.all([
       slateApi.getAiStatus(),
@@ -595,27 +834,59 @@ export function AskSlateWorkspace({
 
     return () => {
       cancelled = true;
+      clearRevealTimer();
       abortControllerRef.current?.abort();
     };
-  }, [organizationName, workspaceName, loadConversation]);
+  }, [organizationName, workspaceName, loadConversation, clearRevealTimer]);
 
+  // Keep ONLY the internal chat thread scrolled gently when streaming (never hijacking window scroll)
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, streamingDraft]);
+    if (!userScrolledUpRef.current && (sending || streamingDraft.length > 0)) {
+      scrollThreadToBottom('auto');
+    }
+  }, [streamingDraft, sending, messages.length, scrollThreadToBottom]);
 
   const geminiHealth = status?.providers.find((p) => p.provider === 'gemini');
   const providerReady = Boolean(geminiHealth?.configured);
   const migrationPending = Boolean(status?.migrationPending);
 
-  const handleNewConversation = () => {
+  const handleStopGeneration = () => {
+    stopRequestedRef.current = true;
+    clearRevealTimer();
     abortControllerRef.current?.abort();
+
+    const completed = pendingCompletionRef.current;
+    if (completed) {
+      const partial = targetStreamTextRef.current.slice(0, revealedLengthRef.current).trim();
+      commitCompletedResponse(
+        completed,
+        partial.length > 0 ? partial : completed.assistantMessage.content,
+      );
+    } else {
+      setStreamingDraft('');
+      setStreamingMeta(null);
+      setStreamingStage('idle');
+      setSending(false);
+    }
+  };
+
+  const handleNewConversation = () => {
+    stopRequestedRef.current = true;
+    clearRevealTimer();
+    abortControllerRef.current?.abort();
+    pendingCompletionRef.current = null;
     setActiveConversationId(null);
     setMessages([]);
     setActions([]);
     setStreamingDraft('');
+    setStreamingMeta(null);
+    setStreamingStage('idle');
+    setSending(false);
     setError(null);
     setRightPanel('chat');
     setMobileHistoryOpen(false);
+    userScrolledUpRef.current = false;
+    setShowScrollToBottom(false);
   };
 
   const handleDeleteConversation = async (convId: string, e: React.MouseEvent) => {
@@ -694,9 +965,20 @@ export function AskSlateWorkspace({
       return;
     }
 
+    clearRevealTimer();
+    stopRequestedRef.current = false;
+    targetStreamTextRef.current = '';
+    rawDeltaBufferRef.current = '';
+    revealedLengthRef.current = 0;
+    pendingCompletionRef.current = null;
+    userScrolledUpRef.current = false;
+    setShowScrollToBottom(false);
+
     setError(null);
     setSending(true);
+    setStreamingStage('thinking');
     setStreamingDraft('');
+    setStreamingMeta(null);
     setRightPanel('chat');
 
     const pendingAttachments = [...attachments];
@@ -705,8 +987,36 @@ export function AskSlateWorkspace({
       setAttachments([]);
     }
 
+    // Immediately show the user's message bubble inside the thread
+    const optimisticId = `optimistic-user-${Date.now()}`;
+    optimisticUserIdRef.current = optimisticId;
+    const optimisticUserRow: TableRow<'ai_messages'> = {
+      id: optimisticId,
+      conversation_id: activeConversationId ?? 'pending',
+      organization_id: '',
+      workspace_id: '',
+      user_id: currentUserId,
+      role: 'user',
+      content,
+      attachments_json: pendingAttachments.map((att) => ({
+        name: att.name,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+      })) as unknown as TableRow<'ai_messages'>['attachments_json'],
+      structured_response_json: null,
+      citations_json: [] as unknown as TableRow<'ai_messages'>['citations_json'],
+      provider: 'gemini',
+      model_id: selectedModelId,
+      token_usage_json: null,
+      created_at: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticUserRow]);
+    window.requestAnimationFrame(() => scrollThreadToBottom('smooth'));
+
     const controller = new AbortController();
     abortControllerRef.current = controller;
+
+    let handedOffToRevealLoop = false;
 
     try {
       let targetConversationId = activeConversationId;
@@ -730,37 +1040,60 @@ export function AskSlateWorkspace({
         },
         {
           onUserMessage: (userMsg) => {
-            setMessages((prev) =>
-              prev.some((m) => m.id === userMsg.id) ? prev : [...prev, userMsg],
-            );
+            setMessages((prev) => {
+              const filtered = prev.filter(
+                (m) => m.id !== optimisticUserIdRef.current && m.id !== userMsg.id,
+              );
+              return [...filtered, userMsg];
+            });
           },
           onDelta: (delta) => {
-            setStreamingDraft((prev) => prev + delta);
+            if (!streamEnabled || stopRequestedRef.current) return;
+            rawDeltaBufferRef.current += delta;
+            // If the model streams structured JSON, wait for clean parsed prose in onComplete
+            if (/^\s*\{/.test(rawDeltaBufferRef.current)) return;
+            targetStreamTextRef.current += delta;
+            setStreamingStage('streaming');
+            scheduleRevealStep();
           },
           onComplete: (payload) => {
-            setStreamingDraft('');
-            setMessages((prev) => {
-              const withoutDupes = prev.filter(
-                (m) => m.id !== payload.userMessage.id && m.id !== payload.assistantMessage.id,
-              );
-              return [...withoutDupes, payload.userMessage, payload.assistantMessage];
-            });
-            if (payload.actions.length > 0) {
-              setActions((prev) => [...prev, ...payload.actions]);
+            if (stopRequestedRef.current) return;
+            const structured = parseStructuredFromRow(payload.assistantMessage);
+
+            if (!streamEnabled) {
+              commitCompletedResponse(payload);
+              return;
             }
+
+            // Stream the complete structured answer cleanly line-by-line like ChatGPT
+            setStreamingMeta({
+              summary: structured?.summary || undefined,
+              confidence: structured?.confidence || undefined,
+            });
+            pendingCompletionRef.current = payload;
+            targetStreamTextRef.current = payload.assistantMessage.content;
+            if (revealedLengthRef.current > targetStreamTextRef.current.length) {
+              revealedLengthRef.current = targetStreamTextRef.current.length;
+            }
+            handedOffToRevealLoop = true;
+            setStreamingStage('streaming');
+            scheduleRevealStep();
           },
         },
         controller.signal,
       );
 
-      // Refresh conversation list & telemetry
-      const [convRes] = await Promise.all([
-        slateApi.listAiConversations(),
-        refreshStatusAndExecutions(),
-      ]);
-      setConversations(convRes.conversations);
+      if (!handedOffToRevealLoop && !pendingCompletionRef.current && !stopRequestedRef.current) {
+        setSending(false);
+        setStreamingStage('idle');
+      }
     } catch (err) {
+      clearRevealTimer();
+      pendingCompletionRef.current = null;
       setStreamingDraft('');
+      setStreamingMeta(null);
+      setStreamingStage('idle');
+      setSending(false);
       if ((err as { name?: string })?.name === 'AbortError') {
         setError('Response generation stopped.');
       } else {
@@ -772,7 +1105,6 @@ export function AskSlateWorkspace({
       }
       await refreshStatusAndExecutions();
     } finally {
-      setSending(false);
       abortControllerRef.current = null;
     }
   };
@@ -821,15 +1153,15 @@ export function AskSlateWorkspace({
   }, [status]);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 w-full space-y-4">
       {/* Top Title & Controls Strip */}
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
               Ask Slate
             </h1>
-            <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <span className="truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
               {organizationName} / {workspaceName}
             </span>
           </div>
@@ -898,12 +1230,12 @@ export function AskSlateWorkspace({
       {error && <FeedbackBanner variant="error" message={error} />}
 
       {/* Main Split Shell: Conversation History + Active Assistant / Telemetry */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left Rail: Conversation History */}
         <aside
           className={`${
             mobileHistoryOpen ? 'block' : 'hidden'
-          } lg:col-span-3 lg:block rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]`}
+          } min-w-0 lg:col-span-3 lg:block rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]`}
         >
           <div className="flex items-center justify-between border-b border-zinc-200 p-3 dark:border-zinc-800">
             <span className="font-mono text-[11px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
@@ -1007,7 +1339,7 @@ export function AskSlateWorkspace({
         </aside>
 
         {/* Right Main Area */}
-        <section className="lg:col-span-9 flex flex-col rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]">
+        <section className="min-w-0 lg:col-span-9 flex flex-col rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-[#13161B]">
           {rightPanel === 'executions' ? (
             <div className="p-5 space-y-5">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1110,8 +1442,8 @@ export function AskSlateWorkspace({
             <>
               {/* Chat Subheader: Model Selection + Streaming Control */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800">
-                <div className="flex items-center gap-2">
-                  <label htmlFor="ask-slate-model" className="font-mono text-[10px] uppercase text-zinc-500">
+                <div className="flex min-w-0 items-center gap-2">
+                  <label htmlFor="ask-slate-model" className="shrink-0 font-mono text-[10px] uppercase text-zinc-500">
                     Model
                   </label>
                   <select
@@ -1119,7 +1451,7 @@ export function AskSlateWorkspace({
                     value={selectedModelId}
                     onChange={(e) => setSelectedModelId(e.target.value)}
                     disabled={sending}
-                    className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    className="h-8 min-w-0 max-w-full rounded border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                   >
                     {(status?.models ?? []).map((m) => (
                       <option key={m.id} value={m.id}>
@@ -1129,7 +1461,7 @@ export function AskSlateWorkspace({
                   </select>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex shrink-0 items-center gap-3">
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-400">
                     <input
                       type="checkbox"
@@ -1143,8 +1475,13 @@ export function AskSlateWorkspace({
                 </div>
               </div>
 
-              {/* Message Thread Area */}
-              <div className="flex-1 min-h-[420px] max-h-[600px] overflow-y-auto p-5 space-y-5">
+              {/* Message Thread Area (Internal scroll only — never hijacks outer viewport) */}
+              <div className="relative flex-1 min-w-0">
+                <div
+                  ref={threadContainerRef}
+                  onScroll={handleThreadScroll}
+                  className="min-h-[420px] max-h-[600px] overflow-y-auto p-4 sm:p-5 space-y-5"
+                >
                 {loadingThread ? (
                   <div className="flex items-center justify-center gap-2 py-16 text-xs text-zinc-500">
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -1368,18 +1705,61 @@ export function AskSlateWorkspace({
                   })
                 )}
 
-                {/* Live Streaming Draft Bubble */}
+                {/* Live Interactive Line-by-Line Streaming Bubble */}
                 {sending && (
-                  <div className="space-y-2 rounded-lg border border-[#86BC25]/40 bg-white p-4 dark:bg-[#0F1216]">
-                    <div className="flex items-center gap-2 font-mono text-[10px] uppercase text-[#4B6E10] dark:text-[#86BC25]">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      <span>Generating grounded response ({selectedModelId})...</span>
+                  <div
+                    aria-live="polite"
+                    className="space-y-3 rounded-lg border border-[#86BC25]/45 bg-white p-4 shadow-xs dark:border-[#86BC25]/35 dark:bg-[#0F1216]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-2 dark:border-zinc-800/80">
+                      <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-wider text-[#4B6E10] dark:text-[#86BC25]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                        <span>
+                          {streamingStage === 'streaming'
+                            ? `Ask Slate is responding (${selectedModelId})`
+                            : `Analyzing workspace context (${selectedModelId})...`}
+                        </span>
+                      </div>
+                      {streamingMeta?.confidence && (
+                        <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                          Confidence: {streamingMeta.confidence}
+                        </span>
+                      )}
                     </div>
-                    {streamingDraft && <FormattedProse text={streamingDraft} />}
+
+                    {streamingMeta?.summary && streamingDraft.length > 0 && (
+                      <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                        {streamingMeta.summary}
+                      </p>
+                    )}
+
+                    {streamingDraft ? (
+                      <FormattedProse text={streamingDraft} isStreaming />
+                    ) : (
+                      <div className="space-y-2 py-1" aria-hidden="true">
+                        <div className="h-3 w-3/4 animate-pulse rounded bg-zinc-200/80 dark:bg-zinc-800" />
+                        <div className="h-3 w-1/2 animate-pulse rounded bg-zinc-200/60 dark:bg-zinc-800/70" />
+                      </div>
+                    )}
                   </div>
                 )}
+                </div>
 
-                <div ref={threadEndRef} />
+                {showScrollToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      userScrolledUpRef.current = false;
+                      setShowScrollToBottom(false);
+                      scrollThreadToBottom('smooth');
+                    }}
+                    aria-label="Scroll to latest message"
+                    className="absolute bottom-3 right-4 z-10 inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200 bg-white/95 px-3 text-xs font-medium text-zinc-700 shadow-md backdrop-blur-sm transition-colors hover:border-[#86BC25] hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200 dark:hover:text-white"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Latest</span>
+                  </button>
+                )}
               </div>
 
               {/* Composer */}
@@ -1411,7 +1791,7 @@ export function AskSlateWorkspace({
                   </div>
                 )}
 
-                <div className="flex items-end gap-2">
+                <div className="flex min-w-0 items-end gap-2">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -1443,13 +1823,13 @@ export function AskSlateWorkspace({
                     rows={2}
                     disabled={sending || migrationPending}
                     placeholder="Ask about workspace briefings, alerts, documents, approvals, or propose an action..."
-                    className="min-h-[40px] max-h-36 flex-1 resize-y rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#86BC25] focus:outline-none focus:ring-2 focus:ring-[#86BC25]/20 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="min-h-[42px] max-h-36 min-w-0 flex-1 resize-y rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#86BC25] focus:outline-none focus:ring-2 focus:ring-[#86BC25]/20 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
 
                   {sending ? (
                     <button
                       type="button"
-                      onClick={() => abortControllerRef.current?.abort()}
+                      onClick={handleStopGeneration}
                       className="inline-flex h-10 items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap shrink-0 dark:border-red-800 dark:bg-red-950/50 dark:text-red-300"
                     >
                       <Square className="h-3.5 w-3.5" aria-hidden="true" />
