@@ -17,21 +17,23 @@ const PORT = Number(process.env.PORT ?? 3000);
 const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 function resolveDistDir(): string {
-  const cwdDist = path.resolve(process.cwd(), 'dist');
-  if (fs.existsSync(path.join(cwdDist, 'index.html'))) {
-    return cwdDist;
+  const candidates = [
+    path.resolve(process.cwd(), 'dist'),
+    path.resolve(SERVER_DIR, 'dist'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) {
+      return dir;
+    }
   }
-  return path.resolve(SERVER_DIR, 'dist');
+  return candidates[0];
 }
 
-const DIST_DIR = resolveDistDir();
 const IS_BUNDLED_PROD_ENTRY =
   typeof import.meta.url === 'string' && import.meta.url.endsWith('.mjs');
 const IS_PRODUCTION =
   process.env.NODE_ENV === 'production' ||
-  (process.env.NODE_ENV !== 'development' &&
-    IS_BUNDLED_PROD_ENTRY &&
-    fs.existsSync(path.join(DIST_DIR, 'index.html')));
+  (process.env.NODE_ENV !== 'development' && IS_BUNDLED_PROD_ENTRY);
 
 async function startServer(): Promise<void> {
   const app = createApiApp();
@@ -44,7 +46,24 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(DIST_DIR));
+    let distDir = resolveDistDir();
+    if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+      const rootDir = fs.existsSync(path.join(process.cwd(), 'index.html'))
+        ? process.cwd()
+        : SERVER_DIR;
+      if (fs.existsSync(path.join(rootDir, 'index.html'))) {
+        console.log('dist/index.html not found — building production frontend bundle via Vite...');
+        try {
+          const { build: viteBuild } = await import('vite');
+          await viteBuild({ root: rootDir });
+          distDir = resolveDistDir();
+        } catch (buildErr) {
+          console.error('Automatic Vite production build failed:', buildErr);
+        }
+      }
+    }
+
+    app.use(express.static(distDir));
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({
@@ -55,7 +74,7 @@ async function startServer(): Promise<void> {
         });
         return;
       }
-      const indexPath = path.join(DIST_DIR, 'index.html');
+      const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
       } else {
