@@ -743,10 +743,19 @@ export async function handleBrowserSupabaseFallback<T>(
       }
       sessionAccessToken = data.session?.access_token ?? accessToken;
     } else if (tokenHash) {
-      const { data, error } = await supabase.auth.verifyOtp({
+      const otpType = type ?? 'email';
+      let { data, error } = await supabase.auth.verifyOtp({
         token_hash: tokenHash,
-        type: type ?? 'email',
+        type: otpType,
       });
+      if (error && otpType === 'signup') {
+        const retry = await supabase.auth.verifyOtp({
+          token_hash: tokenHash,
+          type: 'email',
+        });
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) {
         throw new ClientApiError(
           401,

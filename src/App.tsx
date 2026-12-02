@@ -64,8 +64,9 @@ function AppRoutes() {
   const { session, loading } = useAuth();
   const { pathname, search, navigate } = useRouter();
 
+  const collapsedPath = (pathname || '/').replace(/\/{2,}/g, '/');
   const normalizedPath =
-    pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname || '/';
+    collapsedPath.length > 1 ? collapsedPath.replace(/\/+$/, '') : collapsedPath || '/';
 
   const isCallbackRoute =
     normalizedPath === '/auth/callback' ||

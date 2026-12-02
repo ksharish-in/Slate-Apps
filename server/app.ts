@@ -139,6 +139,17 @@ export function createApiApp(): Express {
     next();
   });
 
+  // Normalize duplicate slashes in incoming paths (e.g. //auth/confirm when Supabase Site URL has a trailing slash)
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    const queryIndex = req.url.indexOf('?');
+    const pathPart = queryIndex >= 0 ? req.url.slice(0, queryIndex) : req.url;
+    if (pathPart.includes('//')) {
+      const queryPart = queryIndex >= 0 ? req.url.slice(queryIndex) : '';
+      req.url = `${pathPart.replace(/\/{2,}/g, '/')}${queryPart}`;
+    }
+    next();
+  });
+
   // Apply CSRF origin check to all mutating /api/* routes EXCEPT payment webhooks
   // (payment webhooks authenticate via HMAC-SHA256 signature over rawBody, not browser cookies)
   app.use('/api', (req, res, next) => {
@@ -287,17 +298,24 @@ export function createApiApp(): Express {
             'magiclink',
             'email_change',
           ]);
-          const effectiveType = rawType && allowedTypes.has(rawType) ? rawType : 'email';
-          const { error } = await supabase.auth.verifyOtp({
+          const effectiveType = (rawType && allowedTypes.has(rawType) ? rawType : 'email') as
+            | 'signup'
+            | 'recovery'
+            | 'email'
+            | 'invite'
+            | 'magiclink'
+            | 'email_change';
+          let { error } = await supabase.auth.verifyOtp({
             token_hash: tokenHash,
-            type: effectiveType as
-              | 'signup'
-              | 'recovery'
-              | 'email'
-              | 'invite'
-              | 'magiclink'
-              | 'email_change',
+            type: effectiveType,
           });
+          if (error && effectiveType === 'signup') {
+            const retry = await supabase.auth.verifyOtp({
+              token_hash: tokenHash,
+              type: 'email',
+            });
+            error = retry.error;
+          }
           if (error) {
             res.redirect(
               `/login?error=${encodeURIComponent('Verification link is invalid or has expired. Request a new link and try again.')}`,
@@ -359,10 +377,18 @@ export function createApiApp(): Express {
           sessionAccessToken = data.session?.access_token ?? input.accessToken;
         } else if (input.tokenHash) {
           const otpType = input.type ?? 'email';
-          const { data, error } = await supabase.auth.verifyOtp({
+          let { data, error } = await supabase.auth.verifyOtp({
             token_hash: input.tokenHash,
             type: otpType,
           });
+          if (error && otpType === 'signup') {
+            const retry = await supabase.auth.verifyOtp({
+              token_hash: input.tokenHash,
+              type: 'email',
+            });
+            data = retry.data;
+            error = retry.error;
+          }
           if (error) {
             throw new SupabaseFoundationError({
               code: 'UNAUTHENTICATED',

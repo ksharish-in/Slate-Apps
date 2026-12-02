@@ -2,6 +2,7 @@
 import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express2 from "express";
 
 // server/app.ts
@@ -422,6 +423,18 @@ function getSupabaseConfigStatus(overrideEnv) {
 
 // lib/supabase/health.ts
 import { createClient } from "@supabase/supabase-js";
+var CORE_SCHEMA_TABLES = [
+  "roles",
+  "profiles",
+  "user_preferences",
+  "organizations",
+  "workspaces",
+  "demo_leads"
+];
+function isMissingRelationError(err) {
+  if (!err) return false;
+  return err.code === "PGRST205" || err.code === "42P01" || /could not find the table|relation .* does not exist/i.test(err.message ?? "");
+}
 async function checkSupabaseHealth(options) {
   const timeoutMs = options?.timeoutMs ?? 5e3;
   const timestamp = (/* @__PURE__ */ new Date()).toISOString();
@@ -446,6 +459,8 @@ async function checkSupabaseHealth(options) {
   const start = Date.now();
   let authOk = false;
   let dbOk = false;
+  let schemaReady;
+  let missingCoreTables;
   let failureReason = "";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -473,11 +488,37 @@ async function checkSupabaseHealth(options) {
         fetch: (input, init) => fetch(input, { ...init, signal: controller.signal })
       }
     });
-    const { error: dbError } = await client.from("roles").select("id", { head: true, count: "exact" }).limit(1);
-    const isNetworkOrServerFailure = Boolean(dbError) && !["42501", "PGRST301", "PGRST116"].includes(dbError?.code ?? "") && !/JWT|permission denied|row-level security/i.test(dbError?.message ?? "");
-    dbOk = !isNetworkOrServerFailure;
+    const { error: dbError, status: dbStatus } = await client.from("roles").select("id").limit(1);
+    const isExpectedPostgrestResponse = !dbError || ["42501", "PGRST301", "PGRST116", "PGRST205", "42P01"].includes(dbError.code ?? "") || dbStatus === 401 || dbStatus === 403 || isMissingRelationError(dbError) || /JWT|permission denied|row-level security/i.test(dbError.message ?? "");
+    dbOk = isExpectedPostgrestResponse;
     if (!dbOk && dbError) {
-      failureReason = `${failureReason} Database API error: ${redactSensitiveText(dbError.message)}`.trim();
+      const detail = redactSensitiveText(dbError.message || `HTTP ${dbStatus || "error"}`);
+      failureReason = `${failureReason} Database API error: ${detail}`.trim();
+    }
+    if (dbOk && configStatus.adminReady) {
+      try {
+        const { secretKey } = getAdminSupabaseEnv(options?.env);
+        const adminClient = createClient(url, secretKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+          global: {
+            fetch: (input, init) => fetch(input, { ...init, signal: controller.signal })
+          }
+        });
+        const checks = await Promise.all(
+          CORE_SCHEMA_TABLES.map(async (table) => {
+            const col = table === "user_preferences" ? "user_id" : "id";
+            const res = await adminClient.from(table).select(col).limit(1);
+            return { table, missing: isMissingRelationError(res.error) };
+          })
+        );
+        const missing = checks.filter((c) => c.missing).map((c) => c.table);
+        missingCoreTables = missing;
+        schemaReady = missing.length === 0;
+      } catch {
+      }
+    } else if (dbOk && isMissingRelationError(dbError)) {
+      schemaReady = false;
+      missingCoreTables = ["roles"];
     }
   } catch (err) {
     failureReason = redactSensitiveText(
@@ -499,8 +540,10 @@ async function checkSupabaseHealth(options) {
       authEndpoint: authOk ? "ok" : "failed",
       databaseApi: dbOk ? "ok" : "failed"
     },
+    ...schemaReady !== void 0 ? { schemaReady } : {},
+    ...missingCoreTables !== void 0 ? { missingCoreTables } : {},
     latencyMs,
-    message: status === "healthy" ? "Supabase Auth and Database API are reachable." : failureReason || "One or more Supabase health checks failed."
+    message: status === "healthy" ? schemaReady === false ? `Supabase Auth and Database API are reachable, but core tables are missing (${missingCoreTables?.join(", ")}).` : "Supabase Auth and Database API are reachable." : failureReason || "One or more Supabase health checks failed."
   };
 }
 
@@ -605,14 +648,30 @@ function isHttpsRequest(req) {
   }
   return req.secure;
 }
+var SUPABASE_JWT_REGEX = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+function isLocalhostOrigin(origin) {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(origin);
+}
+function extractSupabaseBearerToken(req) {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return null;
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  const token = match?.[1]?.trim();
+  if (!token || token.startsWith("slate_rev_")) return null;
+  return SUPABASE_JWT_REGEX.test(token) ? token : null;
+}
+function normalizeCanonicalOrigin(origin) {
+  return origin.replace(/\/+$/, "").replace(/^(https?:\/\/)www\.(one\.slateai\.dev)(:\d+)?$/i, "$1$2$3");
+}
 function resolveAppOrigin(req) {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim();
-  if (configured && /^https?:\/\//i.test(configured) && !configured.includes("MY_APP_URL")) {
-    return configured.replace(/\/+$/, "");
-  }
   const proto = isHttpsRequest(req) ? "https" : "http";
   const host = (typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"].split(",")[0]?.trim() : void 0) || req.headers.host || "localhost:3000";
-  return `${proto}://${host}`;
+  const requestOrigin = normalizeCanonicalOrigin(`${proto}://${host}`);
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim();
+  if (configured && /^https?:\/\//i.test(configured) && !configured.includes("MY_APP_URL") && (!isLocalhostOrigin(configured) || isLocalhostOrigin(requestOrigin))) {
+    return normalizeCanonicalOrigin(configured);
+  }
+  return requestOrigin;
 }
 function isGoogleOAuthConfigured() {
   return process.env.NEXT_PUBLIC_SUPABASE_GOOGLE_OAUTH_ENABLED === "true";
@@ -631,13 +690,25 @@ function createSupabaseForExpress(req, res) {
   const { url, publishableKey } = getPublicSupabaseEnv();
   const secure = isHttpsRequest(req);
   const rawCookieHeader = typeof req.headers.cookie === "string" ? req.headers.cookie : "";
-  return createServerClient(url, publishableKey, {
+  const parsedCookies = parseCookieHeader(rawCookieHeader).map((cookie) => ({
+    name: cookie.name,
+    value: cookie.value ?? ""
+  }));
+  const hasSupabaseAuthCookie = parsedCookies.some(
+    (c) => /^sb-.*-auth-token/i.test(c.name) && Boolean(c.value)
+  );
+  const bearerJwt = extractSupabaseBearerToken(req);
+  const client = createServerClient(url, publishableKey, {
+    ...bearerJwt && !hasSupabaseAuthCookie ? {
+      global: {
+        headers: {
+          Authorization: `Bearer ${bearerJwt}`
+        }
+      }
+    } : {},
     cookies: {
       getAll() {
-        return parseCookieHeader(rawCookieHeader).map((cookie) => ({
-          name: cookie.name,
-          value: cookie.value ?? ""
-        }));
+        return parsedCookies;
       },
       setAll(cookiesToSet) {
         const existing = res.getHeader("Set-Cookie");
@@ -662,6 +733,22 @@ function createSupabaseForExpress(req, res) {
       }
     }
   });
+  if (bearerJwt) {
+    const originalGetUser = client.auth.getUser.bind(client.auth);
+    client.auth.getUser = (async (jwt) => {
+      if (jwt) {
+        return originalGetUser(jwt);
+      }
+      if (hasSupabaseAuthCookie) {
+        const cookieRes = await originalGetUser();
+        if (!cookieRes.error && cookieRes.data.user) {
+          return cookieRes;
+        }
+      }
+      return originalGetUser(bearerJwt);
+    });
+  }
+  return client;
 }
 function csrfOriginGuard(req, res, next) {
   const method = req.method.toUpperCase();
@@ -3298,13 +3385,13 @@ async function buildSessionBootstrap(supabase, googleOAuthEnabled) {
       workspaces: [],
       activeWorkspace: null,
       permissions: [],
-      theme: "system",
+      theme: "light",
       platformAdmin: { isPlatformAdmin: false, role: null }
     };
   }
   const { user, profile } = verified;
   const [{ data: prefs }, { data: membershipRows, error: memError }, platformAdminCtx] = await Promise.all([
-    supabase.from("user_preferences").select("active_organization_id, active_workspace_id, theme").eq("user_id", user.id).maybeSingle(),
+    supabase.from("user_preferences").select("active_organization_id, active_workspace_id, theme, notification_settings").eq("user_id", user.id).maybeSingle(),
     supabase.from("organization_members").select(
       "organization_id, role_id, status, organizations!inner(id, name, slug, account_type, plan_tier, status), roles!inner(id, key, name)"
     ).eq("user_id", user.id).eq("status", "active").order("joined_at", { ascending: true }),
@@ -3316,6 +3403,15 @@ async function buildSessionBootstrap(supabase, googleOAuthEnabled) {
     authorizedBy: platformAdminCtx.authorizedBy
   } : { isPlatformAdmin: false, role: null };
   if (memError) {
+    const pgCode = memError.code ?? "";
+    const msg = memError.message ?? "";
+    if (pgCode === "PGRST205" || pgCode === "42P01" || /could not find the table|relation .* does not exist/i.test(msg)) {
+      throw new SupabaseFoundationError({
+        code: "DATABASE_ERROR",
+        message: msg,
+        publicMessage: "Your Supabase account signed in, but Slate AI database tables are not initialized yet. Run the core SQL migrations in your Supabase SQL Editor and try again."
+      });
+    }
     throw normalizeSupabaseError(memError);
   }
   const organizations = (membershipRows ?? []).map((row) => {
@@ -3335,13 +3431,23 @@ async function buildSessionBootstrap(supabase, googleOAuthEnabled) {
       roleId: role.id
     };
   }).filter((item) => item !== null);
+  const resolveUserTheme = () => {
+    const raw = prefs?.theme;
+    if (raw === "dark" || raw === "light") return raw;
+    if (raw === "system") {
+      const settings = prefs?.notification_settings;
+      return settings?.theme_explicit === true ? "system" : "light";
+    }
+    return "light";
+  };
+  const resolvedPreference = resolveUserTheme();
   if (organizations.length === 0) {
     return {
       authenticated: true,
       configured: true,
       googleOAuthEnabled,
       needsOnboarding: true,
-      theme: prefs?.theme ?? "system",
+      theme: resolvedPreference,
       user: {
         id: user.id,
         email: user.email ?? profile?.email ?? "",
@@ -3390,7 +3496,7 @@ async function buildSessionBootstrap(supabase, googleOAuthEnabled) {
     workspaces,
     activeWorkspace,
     permissions,
-    theme: prefs?.theme ?? "system",
+    theme: resolvedPreference,
     platformAdmin
   };
 }
@@ -18038,6 +18144,7 @@ function registerVerifyRoutes(app) {
 // server/review-mode.ts
 import crypto9 from "node:crypto";
 import { z as z21 } from "zod";
+import { createClient as createClient3 } from "@supabase/supabase-js";
 
 // server/review-bi-sandbox.ts
 import crypto7 from "node:crypto";
@@ -23254,7 +23361,7 @@ function buildReviewSandbox(principal) {
   return {
     activeOrganizationId: ORG_PRIMARY_ID,
     activeWorkspaceId: WS_OPS_ID,
-    theme: "system",
+    theme: "light",
     organizations,
     workspaces,
     members,
@@ -23548,7 +23655,70 @@ function registerReviewModeRoutes(app) {
       }
     });
   });
-  app.post("/api/demo/login", (req, res) => {
+  const demoLoginSchema = z21.object({
+    fullName: z21.string().trim().min(2, "Enter your full name (at least 2 characters).").max(120, "Name must be 120 characters or fewer."),
+    email: z21.string().trim().email("Enter a valid email address.").max(200, "Email address is too long.").transform((value) => value.toLowerCase()),
+    source: z21.string().trim().min(1).max(64).optional().default("interactive_demo")
+  });
+  async function persistDemoLeadToSupabase(params) {
+    const config = getSupabaseConfigStatus();
+    if (!config.publicReady) {
+      return { stored: false, target: null };
+    }
+    const row = {
+      full_name: params.fullName,
+      email: params.email,
+      source: params.source,
+      user_agent: params.userAgent
+    };
+    try {
+      if (config.adminReady) {
+        const admin = createAdminSupabaseClient();
+        const { error: error2 } = await admin.from("demo_leads").insert(row);
+        if (!error2) {
+          return { stored: true, target: "demo_leads" };
+        }
+        if (isMigrationPendingError(error2)) {
+          const untypedAdmin = admin;
+          const { error: fallbackError } = await untypedAdmin.from("platform_admin_audit_logs").insert({
+            admin_user_id: null,
+            admin_email: params.email,
+            action: "demo.visitor_entered",
+            target_type: "demo_lead",
+            target_id: params.email,
+            summary: `Interactive demo visitor: ${params.fullName} (${params.email})`,
+            metadata_json: {
+              full_name: params.fullName,
+              email: params.email,
+              source: params.source,
+              user_agent: params.userAgent
+            }
+          });
+          if (!fallbackError) {
+            return { stored: true, target: "platform_admin_audit_logs" };
+          }
+          return { stored: false, target: null };
+        }
+        return { stored: false, target: null };
+      }
+      const publicEnv = getPublicSupabaseEnv();
+      const anonClient = createClient3(publicEnv.url, publicEnv.publishableKey, {
+        auth: {
+          autoRefreshToken: false,
+          persistSession: false,
+          detectSessionInUrl: false
+        }
+      });
+      const { error } = await anonClient.from("demo_leads").insert(row);
+      if (!error) {
+        return { stored: true, target: "demo_leads" };
+      }
+      return { stored: false, target: null };
+    } catch {
+      return { stored: false, target: null };
+    }
+  }
+  app.post("/api/demo/login", async (req, res) => {
     if (!isDemoAccessEnabled()) {
       res.status(404).json({
         error: { code: "NOT_FOUND", message: "Interactive demo access is disabled on this server." }
@@ -23564,10 +23734,28 @@ function registerReviewModeRoutes(app) {
       });
       return;
     }
+    const parsed = demoLoginSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: {
+          code: "VALIDATION_ERROR",
+          message: parsed.error.issues[0]?.message ?? "Enter your full name and a valid email address."
+        }
+      });
+      return;
+    }
+    const rawUserAgent = req.headers["user-agent"];
+    const userAgent = typeof rawUserAgent === "string" && rawUserAgent.trim().length > 0 ? rawUserAgent.trim().slice(0, 512) : null;
+    const leadResult = await persistDemoLeadToSupabase({
+      fullName: parsed.data.fullName,
+      email: parsed.data.email,
+      source: parsed.data.source,
+      userAgent
+    });
     const principal = {
       userId: REVIEW_USER_ID,
-      email: "demo@slateai.demo",
-      fullName: "Slate Demo User",
+      email: parsed.data.email,
+      fullName: parsed.data.fullName,
       tokenId: crypto9.randomUUID(),
       scope: "demo"
     };
@@ -23578,7 +23766,8 @@ function registerReviewModeRoutes(app) {
       token: issued.token,
       expiresAt: issued.expiresAt,
       ttlSeconds: issued.ttlSeconds,
-      session
+      session,
+      leadSaved: leadResult.stored
     });
   });
   app.use("/api", async (req, res, next) => {
@@ -24924,6 +25113,13 @@ var approvalDecisionSchema = z22.object({
 var alertStatusSchema = z22.object({
   status: z22.enum(["acknowledged", "resolved"])
 });
+var sessionExchangeSchema = z22.object({
+  code: z22.string().trim().min(1).max(2048).optional(),
+  tokenHash: z22.string().trim().min(1).max(2048).optional(),
+  type: z22.enum(["signup", "recovery", "email", "invite", "magiclink", "email_change"]).optional(),
+  accessToken: z22.string().trim().min(20).max(8192).optional(),
+  refreshToken: z22.string().trim().min(6).max(2048).optional()
+});
 var createTaskSchema = z22.object({
   workspaceId: z22.string().uuid(),
   title: z22.string().trim().min(2, "Task title is required.").max(180),
@@ -24966,6 +25162,15 @@ function createApiApp() {
   app.use((_req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
+  app.use((req, _res, next) => {
+    const queryIndex = req.url.indexOf("?");
+    const pathPart = queryIndex >= 0 ? req.url.slice(0, queryIndex) : req.url;
+    if (pathPart.includes("//")) {
+      const queryPart = queryIndex >= 0 ? req.url.slice(queryIndex) : "";
+      req.url = `${pathPart.replace(/\/{2,}/g, "/")}${queryPart}`;
+    }
     next();
   });
   app.use("/api", (req, res, next) => {
@@ -25040,61 +25245,162 @@ function createApiApp() {
       googleOAuthEnabled: isGoogleOAuthConfigured()
     });
   });
-  app.get(["/auth/callback", "/auth/confirm", "/auth/verify"], async (req, res) => {
-    const status = getSupabaseConfigStatus();
-    if (!status.publicReady) {
-      res.redirect("/login?error=auth_not_configured");
-      return;
-    }
-    const code = typeof req.query.code === "string" ? req.query.code : null;
-    const tokenHash = typeof req.query.token_hash === "string" ? req.query.token_hash : null;
-    const type = typeof req.query.type === "string" ? req.query.type : null;
-    const nextParam = typeof req.query.next === "string" ? req.query.next : null;
-    const safeNext = sanitizeInternalRedirect(nextParam, "/command-center");
-    try {
-      const supabase = createSupabaseForExpress(req, res);
-      if (code) {
-        const { error } = await supabase.auth.exchangeCodeForSession(code);
-        if (error) {
-          res.redirect(`/login?error=${encodeURIComponent("Unable to complete sign-in callback.")}`);
-          return;
-        }
-      } else if (tokenHash && type) {
-        const allowedTypes = /* @__PURE__ */ new Set(["signup", "recovery", "email", "invite", "magiclink", "email_change"]);
-        if (!allowedTypes.has(type)) {
-          res.redirect("/login?error=invalid_callback_type");
-          return;
-        }
-        const { error } = await supabase.auth.verifyOtp({
-          token_hash: tokenHash,
-          type
-        });
-        if (error) {
-          res.redirect(`/login?error=${encodeURIComponent("Verification link is invalid or expired.")}`);
-          return;
-        }
-      } else {
-        res.redirect("/login?error=missing_auth_code");
+  app.get(
+    ["/auth/callback", "/auth/confirm", "/auth/verify"],
+    async (req, res, next) => {
+      const status = getSupabaseConfigStatus();
+      if (!status.publicReady) {
+        res.redirect("/login?error=auth_not_configured");
         return;
       }
-      if (type === "recovery" || safeNext === "/reset-password") {
-        res.redirect("/reset-password");
+      const queryError = typeof req.query.error_description === "string" && req.query.error_description || typeof req.query.error === "string" && req.query.error || null;
+      if (queryError) {
+        res.redirect(`/login?error=${encodeURIComponent(queryError.replace(/\+/g, " "))}`);
         return;
       }
-      if (safeNext.startsWith("/invite/")) {
+      const code = typeof req.query.code === "string" ? req.query.code : null;
+      const tokenHash = typeof req.query.token_hash === "string" ? req.query.token_hash : null;
+      const rawType = typeof req.query.type === "string" ? req.query.type.toLowerCase() : null;
+      const nextParam = typeof req.query.next === "string" ? req.query.next : null;
+      const safeNext = sanitizeInternalRedirect(nextParam, "/command-center");
+      if (!code && !tokenHash) {
+        next();
+        return;
+      }
+      try {
+        const supabase = createSupabaseForExpress(req, res);
+        if (code) {
+          const { error } = await supabase.auth.exchangeCodeForSession(code);
+          if (error) {
+            const friendly = /code verifier|pkce/i.test(error.message) ? "Open the confirmation link in the same browser where you requested it, or sign in with your email and password." : "This confirmation link is invalid or has expired. Please request a fresh link or sign in.";
+            res.redirect(`/login?error=${encodeURIComponent(friendly)}`);
+            return;
+          }
+        } else if (tokenHash) {
+          const allowedTypes = /* @__PURE__ */ new Set([
+            "signup",
+            "recovery",
+            "email",
+            "invite",
+            "magiclink",
+            "email_change"
+          ]);
+          const effectiveType = rawType && allowedTypes.has(rawType) ? rawType : "email";
+          let { error } = await supabase.auth.verifyOtp({
+            token_hash: tokenHash,
+            type: effectiveType
+          });
+          if (error && effectiveType === "signup") {
+            const retry = await supabase.auth.verifyOtp({
+              token_hash: tokenHash,
+              type: "email"
+            });
+            error = retry.error;
+          }
+          if (error) {
+            res.redirect(
+              `/login?error=${encodeURIComponent("Verification link is invalid or has expired. Request a new link and try again.")}`
+            );
+            return;
+          }
+        }
+        if (rawType === "recovery" || safeNext === "/reset-password") {
+          res.redirect("/reset-password");
+          return;
+        }
+        if (safeNext.startsWith("/invite/")) {
+          res.redirect(safeNext);
+          return;
+        }
+        const session = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        if (session.authenticated && session.needsOnboarding) {
+          res.redirect("/onboarding");
+          return;
+        }
         res.redirect(safeNext);
-        return;
+      } catch {
+        res.redirect(
+          `/login?error=${encodeURIComponent("Unable to complete verification. Please try signing in or requesting a new link.")}`
+        );
       }
-      const session = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
-      if (session.authenticated && session.needsOnboarding) {
-        res.redirect("/onboarding");
-        return;
-      }
-      res.redirect(safeNext);
-    } catch {
-      res.redirect("/login?error=callback_failed");
     }
-  });
+  );
+  app.post(
+    "/api/auth/session/exchange",
+    requireSupabaseConfigured,
+    async (req, res) => {
+      try {
+        const input = parseBody(sessionExchangeSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        let sessionAccessToken = null;
+        if (input.accessToken && input.refreshToken) {
+          const { data, error } = await supabase.auth.setSession({
+            access_token: input.accessToken,
+            refresh_token: input.refreshToken
+          });
+          if (error) {
+            throw new SupabaseFoundationError({
+              code: "UNAUTHENTICATED",
+              message: error.message,
+              publicMessage: "This authentication link is invalid or has expired. Please request a fresh link."
+            });
+          }
+          sessionAccessToken = data.session?.access_token ?? input.accessToken;
+        } else if (input.tokenHash) {
+          const otpType = input.type ?? "email";
+          let { data, error } = await supabase.auth.verifyOtp({
+            token_hash: input.tokenHash,
+            type: otpType
+          });
+          if (error && otpType === "signup") {
+            const retry = await supabase.auth.verifyOtp({
+              token_hash: input.tokenHash,
+              type: "email"
+            });
+            data = retry.data;
+            error = retry.error;
+          }
+          if (error) {
+            throw new SupabaseFoundationError({
+              code: "UNAUTHENTICATED",
+              message: error.message,
+              publicMessage: "This verification link is invalid or has expired. Please request a fresh link."
+            });
+          }
+          sessionAccessToken = data.session?.access_token ?? null;
+        } else if (input.code) {
+          const { data, error } = await supabase.auth.exchangeCodeForSession(input.code);
+          if (error) {
+            const friendly = /code verifier|pkce/i.test(error.message) ? "Open the confirmation link in the same browser where you requested it, or sign in directly." : "This confirmation link is invalid or has expired. Please request a fresh link.";
+            throw new SupabaseFoundationError({
+              code: "UNAUTHENTICATED",
+              message: error.message,
+              publicMessage: friendly
+            });
+          }
+          sessionAccessToken = data.session?.access_token ?? null;
+        } else {
+          throw new SupabaseFoundationError({
+            code: "VALIDATION_ERROR",
+            message: "Missing callback verification credentials.",
+            publicMessage: "This verification link is missing its security token or has already been used."
+          });
+        }
+        const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        res.status(200).json({
+          session: {
+            ...bootstrap,
+            demoAccessEnabled: isDemoAccessEnabled(),
+            isDemoSession: false
+          },
+          accessToken: sessionAccessToken,
+          type: input.type ?? null
+        });
+      } catch (err) {
+        sendApiError(res, err);
+      }
+    }
+  );
   app.get("/api/auth/session", async (req, res) => {
     const activeSandboxPrincipal = verifyReviewBearerToken(req);
     if (activeSandboxPrincipal) {
@@ -25114,7 +25420,7 @@ function createApiApp() {
         workspaces: [],
         activeWorkspace: null,
         permissions: [],
-        theme: "system",
+        theme: "light",
         platformAdmin: { isPlatformAdmin: false, role: null },
         reviewAccess: getReviewAccessStatus(false),
         demoAccessEnabled: isDemoAccessEnabled(),
@@ -25150,18 +25456,53 @@ function createApiApp() {
         }
       });
       if (error) {
+        const msg = error.message || "";
+        if (error.status === 429 || /rate limit|security purposes|after \d+ seconds/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: "VALIDATION_ERROR",
+            statusCode: 429,
+            message: msg,
+            publicMessage: "Too many verification emails were sent recently. Please wait a minute and try again."
+          });
+        }
+        if (error.status === 422 || /already registered|already exists/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: "CONFLICT",
+            message: msg,
+            publicMessage: "An account with this email already exists. Please sign in or reset your password."
+          });
+        }
+        if (/signups not allowed|signup.*disabled/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: "FORBIDDEN",
+            message: msg,
+            publicMessage: "New account sign-ups are currently disabled in Supabase Authentication settings."
+          });
+        }
         throw new SupabaseFoundationError({
-          code: error.status === 422 ? "CONFLICT" : "VALIDATION_ERROR",
-          message: error.message,
-          publicMessage: error.message
+          code: "VALIDATION_ERROR",
+          message: msg,
+          publicMessage: msg || "Unable to create your account right now."
+        });
+      }
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        throw new SupabaseFoundationError({
+          code: "CONFLICT",
+          message: "Account already exists for this email.",
+          publicMessage: "An account with this email already exists. Please sign in or use Forgot password."
         });
       }
       const requiresEmailVerification = !data.session;
-      const bootstrap = data.session ? await buildSessionBootstrap(supabase, isGoogleOAuthConfigured()) : null;
+      const bootstrap = data.session ? {
+        ...await buildSessionBootstrap(supabase, isGoogleOAuthConfigured()),
+        demoAccessEnabled: isDemoAccessEnabled(),
+        isDemoSession: false
+      } : null;
       res.status(201).json({
         requiresEmailVerification,
         email: input.email,
-        session: bootstrap
+        session: bootstrap,
+        accessToken: data.session?.access_token ?? null
       });
     } catch (err) {
       sendApiError(res, err);
@@ -25171,20 +25512,34 @@ function createApiApp() {
     try {
       const input = parseBody(loginSchema, req.body);
       const supabase = createSupabaseForExpress(req, res);
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: input.email,
         password: input.password
       });
       if (error) {
-        const isUnconfirmed = /email not confirmed/i.test(error.message);
+        const msg = error.message || "";
+        const isUnconfirmed = /email not confirmed/i.test(msg);
+        if (error.status === 429 || /rate limit/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: "VALIDATION_ERROR",
+            statusCode: 429,
+            message: msg,
+            publicMessage: "Too many sign-in attempts. Please wait a minute and try again."
+          });
+        }
         throw new SupabaseFoundationError({
           code: "UNAUTHENTICATED",
-          message: error.message,
-          publicMessage: isUnconfirmed ? "Please verify your email address before signing in." : "Invalid email address or password."
+          message: msg,
+          publicMessage: isUnconfirmed ? "Your email address is not verified yet. Open the confirmation link in your inbox or resend the verification email below." : "Invalid email address or password."
         });
       }
       const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
-      res.status(200).json(bootstrap);
+      res.status(200).json({
+        ...bootstrap,
+        accessToken: data.session?.access_token ?? null,
+        demoAccessEnabled: isDemoAccessEnabled(),
+        isDemoSession: false
+      });
     } catch (err) {
       sendApiError(res, err);
     }
@@ -25214,15 +25569,17 @@ function createApiApp() {
           }
         });
         if (error) {
+          const isRateLimit = error.status === 429 || /rate limit|security purposes|after \d+ seconds/i.test(error.message);
           throw new SupabaseFoundationError({
             code: "VALIDATION_ERROR",
+            statusCode: isRateLimit ? 429 : 400,
             message: error.message,
-            publicMessage: "Unable to resend verification email right now. Please try again shortly."
+            publicMessage: isRateLimit ? "Please wait a minute before requesting another verification email." : "Unable to resend verification email right now. Please try again shortly."
           });
         }
         res.status(200).json({
           ok: true,
-          message: "If an unverified account exists for this email, a new verification link has been sent."
+          message: "If an unverified account exists for this email, a new verification link has been sent. Check your inbox and spam folder."
         });
       } catch (err) {
         sendApiError(res, err);
@@ -25237,12 +25594,30 @@ function createApiApp() {
         const input = parseBody(forgotPasswordSchema, req.body);
         const supabase = createSupabaseForExpress(req, res);
         const origin = resolveAppOrigin(req);
-        await supabase.auth.resetPasswordForEmail(input.email, {
+        const { error } = await supabase.auth.resetPasswordForEmail(input.email, {
           redirectTo: `${origin}/auth/callback?type=recovery&next=${encodeURIComponent("/reset-password")}`
         });
+        if (error) {
+          const msg = error.message || "";
+          if (error.status === 429 || /rate limit|security purposes|after \d+ seconds/i.test(msg)) {
+            throw new SupabaseFoundationError({
+              code: "VALIDATION_ERROR",
+              statusCode: 429,
+              message: msg,
+              publicMessage: "Too many reset emails were sent recently. Please wait a minute and try again."
+            });
+          }
+          if (/redirect|not allowed/i.test(msg)) {
+            throw new SupabaseFoundationError({
+              code: "VALIDATION_ERROR",
+              message: msg,
+              publicMessage: "Password reset redirect URL is not allowlisted in Supabase Auth URL Configuration."
+            });
+          }
+        }
         res.status(200).json({
           ok: true,
-          message: "If an account matches that email address, a password reset link has been sent."
+          message: "If an account matches that email address, a password reset link has been sent. Check your inbox and spam folder."
         });
       } catch (err) {
         sendApiError(res, err);
@@ -25261,11 +25636,34 @@ function createApiApp() {
           password: input.password
         });
         if (error) {
-          throw new SupabaseFoundationError({
-            code: "VALIDATION_ERROR",
-            message: error.message,
-            publicMessage: error.message
-          });
+          const bearerJwt = extractSupabaseBearerToken(req);
+          if (bearerJwt && /auth session missing/i.test(error.message)) {
+            const { url, publishableKey } = getPublicSupabaseEnv();
+            const updateRes = await fetch(`${url.replace(/\/+$/, "")}/auth/v1/user`, {
+              method: "PUT",
+              headers: {
+                apikey: publishableKey,
+                Authorization: `Bearer ${bearerJwt}`,
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({ password: input.password })
+            });
+            if (!updateRes.ok) {
+              const errBody = await updateRes.json().catch(() => null);
+              const detail = errBody?.msg || errBody?.message || errBody?.error_description || "Unable to update password. Request a fresh reset link and try again.";
+              throw new SupabaseFoundationError({
+                code: "VALIDATION_ERROR",
+                message: detail,
+                publicMessage: detail
+              });
+            }
+          } else {
+            throw new SupabaseFoundationError({
+              code: "VALIDATION_ERROR",
+              message: error.message,
+              publicMessage: error.message
+            });
+          }
         }
         res.status(200).json({ ok: true });
       } catch (err) {
@@ -25850,7 +26248,19 @@ function createApiApp() {
         const input = parseBody(themePreferenceSchema, req.body);
         const supabase = createSupabaseForExpress(req, res);
         const { user } = await requireAuthenticatedUser(supabase);
-        const { error } = await supabase.from("user_preferences").upsert({ user_id: user.id, theme: input.theme }, { onConflict: "user_id" });
+        const { data: existingPrefs } = await supabase.from("user_preferences").select("notification_settings").eq("user_id", user.id).maybeSingle();
+        const currentSettings = existingPrefs?.notification_settings && typeof existingPrefs.notification_settings === "object" && !Array.isArray(existingPrefs.notification_settings) ? existingPrefs.notification_settings : {};
+        const { error } = await supabase.from("user_preferences").upsert(
+          {
+            user_id: user.id,
+            theme: input.theme,
+            notification_settings: {
+              ...currentSettings,
+              theme_explicit: true
+            }
+          },
+          { onConflict: "user_id" }
+        );
         if (error) throw normalizeSupabaseError(error);
         res.status(200).json({ theme: input.theme });
       } catch (err) {
@@ -25922,16 +26332,21 @@ function createApiApp() {
 
 // server.ts
 var PORT = Number(process.env.PORT ?? 3e3);
+var SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 function resolveDistDir() {
-  const cwdDist = path.resolve(process.cwd(), "dist");
-  if (fs.existsSync(path.join(cwdDist, "index.html"))) {
-    return cwdDist;
+  const candidates = [
+    path.resolve(process.cwd(), "dist"),
+    path.resolve(SERVER_DIR, "dist")
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, "index.html"))) {
+      return dir;
+    }
   }
-  return path.resolve(import.meta.dirname, "dist");
+  return candidates[0];
 }
-var DIST_DIR = resolveDistDir();
 var IS_BUNDLED_PROD_ENTRY = typeof import.meta.url === "string" && import.meta.url.endsWith(".mjs");
-var IS_PRODUCTION = process.env.NODE_ENV === "production" || process.env.NODE_ENV !== "development" && IS_BUNDLED_PROD_ENTRY && fs.existsSync(path.join(DIST_DIR, "index.html"));
+var IS_PRODUCTION = process.env.NODE_ENV === "production" || process.env.NODE_ENV !== "development" && IS_BUNDLED_PROD_ENTRY;
 async function startServer() {
   const app = createApiApp();
   if (!IS_PRODUCTION) {
@@ -25942,7 +26357,21 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express2.static(DIST_DIR));
+    let distDir = resolveDistDir();
+    if (!fs.existsSync(path.join(distDir, "index.html"))) {
+      const rootDir = fs.existsSync(path.join(process.cwd(), "index.html")) ? process.cwd() : SERVER_DIR;
+      if (fs.existsSync(path.join(rootDir, "index.html"))) {
+        console.log("dist/index.html not found \u2014 building production frontend bundle via Vite...");
+        try {
+          const { build: viteBuild } = await import("vite");
+          await viteBuild({ root: rootDir });
+          distDir = resolveDistDir();
+        } catch (buildErr) {
+          console.error("Automatic Vite production build failed:", buildErr);
+        }
+      }
+    }
+    app.use(express2.static(distDir));
     app.get("*", (req, res) => {
       if (req.path.startsWith("/api/")) {
         res.status(404).json({
@@ -25953,7 +26382,7 @@ async function startServer() {
         });
         return;
       }
-      const indexPath = path.join(DIST_DIR, "index.html");
+      const indexPath = path.join(distDir, "index.html");
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
       } else {
