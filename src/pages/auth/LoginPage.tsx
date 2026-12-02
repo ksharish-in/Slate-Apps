@@ -9,7 +9,12 @@ import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { InteractiveDemoPanel } from '../../components/auth/InteractiveDemoPanel';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
-import { ClientApiError, setReviewAuthToken, slateApi } from '../../lib/api';
+import {
+  ClientApiError,
+  setReviewAuthToken,
+  setSupabaseAuthToken,
+  slateApi,
+} from '../../lib/api';
 import { AppLink, useRouter } from '../../lib/router';
 
 export function LoginPage() {
@@ -41,6 +46,12 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(
     callbackError ? decodeURIComponent(callbackError) : null,
   );
+  const [resendingVerification, setResendingVerification] = useState(false);
+  const [resendSuccess, setResendSuccess] = useState<string | null>(null);
+
+  const isUnverifiedEmailError = Boolean(
+    error && /not verified|verify your email|not confirmed/i.test(error),
+  );
 
   const demoAccessEnabled = session?.demoAccessEnabled !== false;
   const disabled =
@@ -61,6 +72,7 @@ export function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setResendSuccess(null);
     setInvalidField(null);
 
     if (!email.trim()) {
@@ -117,6 +129,7 @@ export function LoginPage() {
       }
 
       const nextSession = await slateApi.login({ email: email.trim(), password });
+      setSupabaseAuthToken(nextSession.accessToken ?? null);
       applySession(nextSession);
       redirectAfterAuth(nextSession);
     } catch (err) {
@@ -127,6 +140,25 @@ export function LoginPage() {
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleInlineResendVerification = async () => {
+    if (!email.trim() || resendingVerification) return;
+    setResendingVerification(true);
+    setResendSuccess(null);
+    try {
+      const res = await slateApi.resendVerification(email.trim());
+      setResendSuccess(res.message);
+      setError(null);
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Unable to resend verification email right now. Please try again shortly.',
+      );
+    } finally {
+      setResendingVerification(false);
     }
   };
 
@@ -346,7 +378,36 @@ export function LoginPage() {
               </div>
             )}
 
-            {error && <FeedbackBanner surface="light" variant="error" message={error} />}
+            {resendSuccess && (
+              <FeedbackBanner surface="light" variant="success" message={resendSuccess} />
+            )}
+
+            {error && (
+              <FeedbackBanner
+                surface="light"
+                variant="error"
+                message={error}
+                action={
+                  isUnverifiedEmailError && email.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleInlineResendVerification()}
+                      disabled={resendingVerification}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-950 underline underline-offset-4 hover:text-red-800 disabled:opacity-50"
+                    >
+                      {resendingVerification && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      )}
+                      <span>
+                        {resendingVerification
+                          ? 'Sending verification email...'
+                          : 'Resend verification email'}
+                      </span>
+                    </button>
+                  ) : undefined
+                }
+              />
+            )}
 
             <button
               type="submit"

@@ -6,7 +6,12 @@
  */
 
 import { createClient } from '@supabase/supabase-js';
-import { getPublicSupabaseEnv, getSupabaseConfigStatus, type EnvRecord } from './env';
+import {
+  getAdminSupabaseEnv,
+  getPublicSupabaseEnv,
+  getSupabaseConfigStatus,
+  type EnvRecord,
+} from './env';
 import { redactSensitiveText } from './errors';
 import type { Database } from './types';
 
@@ -23,8 +28,28 @@ export interface SupabaseHealthReport {
     authEndpoint: 'ok' | 'failed' | 'skipped';
     databaseApi: 'ok' | 'failed' | 'skipped';
   };
+  schemaReady?: boolean;
+  missingCoreTables?: string[];
   latencyMs: number | null;
   message: string;
+}
+
+const CORE_SCHEMA_TABLES = [
+  'roles',
+  'profiles',
+  'user_preferences',
+  'organizations',
+  'workspaces',
+  'demo_leads',
+] as const;
+
+function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return (
+    err.code === 'PGRST205' ||
+    err.code === '42P01' ||
+    /could not find the table|relation .* does not exist/i.test(err.message ?? '')
+  );
 }
 
 export async function checkSupabaseHealth(options?: {
@@ -57,6 +82,8 @@ export async function checkSupabaseHealth(options?: {
   const start = Date.now();
   let authOk = false;
   let dbOk = false;
+  let schemaReady: boolean | undefined;
+  let missingCoreTables: string[] | undefined;
   let failureReason = '';
 
   const controller = new AbortController();
@@ -82,28 +109,60 @@ export async function checkSupabaseHealth(options?: {
       failureReason = `Auth endpoint returned HTTP ${authRes.status}.`;
     }
 
-    // 2. PostgREST connectivity check against read-only roles catalog (HEAD / count query)
+    // 2. PostgREST connectivity check via GET (HEAD strips PostgREST JSON error details)
     const client = createClient<Database>(url, publishableKey, {
       auth: { persistSession: false, autoRefreshToken: false },
       global: {
         fetch: (input, init) => fetch(input, { ...init, signal: controller.signal }),
       },
     });
-    const { error: dbError } = await client
+    const { error: dbError, status: dbStatus } = await client
       .from('roles')
-      .select('id', { head: true, count: 'exact' })
+      .select('id')
       .limit(1);
 
-    // Note: Anonymous callers without a session will receive 0 rows or 401/42501 when RLS is enabled,
-    // which still proves PostgREST + Postgres are reachable. Only network/5xx errors indicate outage.
-    const isNetworkOrServerFailure =
-      Boolean(dbError) &&
-      !['42501', 'PGRST301', 'PGRST116'].includes(dbError?.code ?? '') &&
-      !/JWT|permission denied|row-level security/i.test(dbError?.message ?? '');
+    // Anonymous callers without a session may receive 0 rows or 401/403/42501 when RLS is enabled,
+    // and PGRST205/42P01 proves PostgREST + Postgres are reachable even before migrations run.
+    const isExpectedPostgrestResponse =
+      !dbError ||
+      ['42501', 'PGRST301', 'PGRST116', 'PGRST205', '42P01'].includes(dbError.code ?? '') ||
+      dbStatus === 401 ||
+      dbStatus === 403 ||
+      isMissingRelationError(dbError) ||
+      /JWT|permission denied|row-level security/i.test(dbError.message ?? '');
 
-    dbOk = !isNetworkOrServerFailure;
+    dbOk = isExpectedPostgrestResponse;
     if (!dbOk && dbError) {
-      failureReason = `${failureReason} Database API error: ${redactSensitiveText(dbError.message)}`.trim();
+      const detail = redactSensitiveText(dbError.message || `HTTP ${dbStatus || 'error'}`);
+      failureReason = `${failureReason} Database API error: ${detail}`.trim();
+    }
+
+    // 3. Optional core schema probe using server-only admin client when configured
+    if (dbOk && configStatus.adminReady) {
+      try {
+        const { secretKey } = getAdminSupabaseEnv(options?.env);
+        const adminClient = createClient<Database>(url, secretKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+          global: {
+            fetch: (input, init) => fetch(input, { ...init, signal: controller.signal }),
+          },
+        });
+        const checks = await Promise.all(
+          CORE_SCHEMA_TABLES.map(async (table) => {
+            const col = table === 'user_preferences' ? 'user_id' : 'id';
+            const res = await adminClient.from(table).select(col).limit(1);
+            return { table, missing: isMissingRelationError(res.error) };
+          }),
+        );
+        const missing = checks.filter((c) => c.missing).map((c) => c.table);
+        missingCoreTables = missing;
+        schemaReady = missing.length === 0;
+      } catch {
+        // Non-fatal: keep connectivity report intact
+      }
+    } else if (dbOk && isMissingRelationError(dbError)) {
+      schemaReady = false;
+      missingCoreTables = ['roles'];
     }
   } catch (err) {
     failureReason = redactSensitiveText(
@@ -128,10 +187,14 @@ export async function checkSupabaseHealth(options?: {
       authEndpoint: authOk ? 'ok' : 'failed',
       databaseApi: dbOk ? 'ok' : 'failed',
     },
+    ...(schemaReady !== undefined ? { schemaReady } : {}),
+    ...(missingCoreTables !== undefined ? { missingCoreTables } : {}),
     latencyMs,
     message:
       status === 'healthy'
-        ? 'Supabase Auth and Database API are reachable.'
+        ? schemaReady === false
+          ? `Supabase Auth and Database API are reachable, but core tables are missing (${missingCoreTables?.join(', ')}).`
+          : 'Supabase Auth and Database API are reachable.'
         : failureReason || 'One or more Supabase health checks failed.',
   };
 }

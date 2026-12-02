@@ -10,13 +10,13 @@ import { CheckCircle2, Loader2 } from 'lucide-react';
 import { AuthLayout } from '../../components/auth/AuthLayout';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
+import { ClientApiError, setSupabaseAuthToken, slateApi } from '../../lib/api';
 import { AppLink, useRouter } from '../../lib/router';
-import { createBrowserSupabaseClient } from '../../../lib/supabase/client';
-import { getSupabaseConfigStatus } from '../../../lib/supabase/env';
 
 type CallbackStatus = 'verifying' | 'verified' | 'error';
+type AllowedOtpType = 'signup' | 'recovery' | 'email' | 'invite' | 'magiclink' | 'email_change';
 
-const ALLOWED_OTP_TYPES = new Set([
+const ALLOWED_OTP_TYPES = new Set<AllowedOtpType>([
   'signup',
   'recovery',
   'email',
@@ -31,7 +31,7 @@ function parseHashParams(hash: string): URLSearchParams {
 }
 
 export function AuthCallbackPage() {
-  const { refreshSession } = useAuth();
+  const { applySession, refreshSession } = useAuth();
   const { searchParams, navigate } = useRouter();
 
   const [status, setStatus] = useState<CallbackStatus>('verifying');
@@ -55,67 +55,53 @@ export function AuthCallbackPage() {
         return;
       }
 
-      const code = searchParams.get('code');
-      const tokenHash = searchParams.get('token_hash') ?? hashParams.get('token_hash');
-      const type = (searchParams.get('type') ?? hashParams.get('type') ?? '').toLowerCase();
-      const accessToken = hashParams.get('access_token');
-      const refreshToken = hashParams.get('refresh_token');
+      const code = searchParams.get('code') ?? undefined;
+      const tokenHash =
+        searchParams.get('token_hash') ?? hashParams.get('token_hash') ?? undefined;
+      const rawType = (searchParams.get('type') ?? hashParams.get('type') ?? '').toLowerCase();
+      const otpType = ALLOWED_OTP_TYPES.has(rawType as AllowedOtpType)
+        ? (rawType as AllowedOtpType)
+        : undefined;
+      const accessToken = hashParams.get('access_token') ?? undefined;
+      const refreshToken = hashParams.get('refresh_token') ?? undefined;
       const nextParam = searchParams.get('next');
       const safeNext =
         nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
           ? nextParam
           : null;
 
-      const config = getSupabaseConfigStatus();
-      if (!config.publicReady) {
-        if (!active) return;
-        setStatus('error');
-        setMessage(
-          'Email verification could not complete because Supabase environment variables are not configured on this host.',
-        );
-        return;
-      }
-
       try {
-        const supabase = createBrowserSupabaseClient();
+        let updatedSession = null;
 
-        if (code) {
-          const { error } = await supabase.auth.exchangeCodeForSession(code);
-          if (error) throw error;
-        } else if (tokenHash && type) {
-          if (!ALLOWED_OTP_TYPES.has(type)) {
-            throw new Error('Unsupported email verification link type.');
-          }
-          const { error } = await supabase.auth.verifyOtp({
-            token_hash: tokenHash,
-            type: type as 'signup' | 'recovery' | 'email' | 'invite' | 'magiclink' | 'email_change',
+        if ((accessToken && refreshToken) || tokenHash || code) {
+          const exchanged = await slateApi.exchangeAuthCallback({
+            code,
+            tokenHash,
+            type: otpType,
+            accessToken,
+            refreshToken,
           });
-          if (error) throw error;
-        } else if (accessToken && refreshToken) {
-          const { error } = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-          if (error) throw error;
+          setSupabaseAuthToken(exchanged.accessToken);
+          applySession(exchanged.session);
+          updatedSession = exchanged.session;
         } else {
-          // Check if Supabase already established a session automatically via URL detection
-          const { data } = await supabase.auth.getSession();
-          if (!data.session) {
+          // If the server already completed verification via HttpOnly cookies before SPA mount
+          updatedSession = await refreshSession();
+          if (!updatedSession?.authenticated) {
             throw new Error(
               'This verification link is missing its security token or has already been used.',
             );
           }
         }
 
-        // Scrub tokens from the address bar immediately
+        // Scrub sensitive tokens from the address bar immediately
         if (window.location.hash || window.location.search) {
           window.history.replaceState({}, '', window.location.pathname);
         }
 
-        const updatedSession = await refreshSession();
         if (!active) return;
 
-        if (type === 'recovery' || safeNext === '/reset-password') {
+        if (rawType === 'recovery' || safeNext === '/reset-password') {
           navigate('/reset-password', { replace: true });
           return;
         }
@@ -140,7 +126,7 @@ export function AuthCallbackPage() {
         if (!active) return;
         setStatus('error');
         setMessage(
-          err instanceof Error
+          err instanceof ClientApiError || err instanceof Error
             ? err.message
             : 'This verification link is invalid or has expired. Please request a new link.',
         );
@@ -151,7 +137,7 @@ export function AuthCallbackPage() {
     return () => {
       active = false;
     };
-  }, [searchParams, refreshSession, navigate]);
+  }, [searchParams, applySession, refreshSession, navigate]);
 
   return (
     <AuthLayout
@@ -212,7 +198,7 @@ export function AuthCallbackPage() {
           </div>
         )}
 
-        {status === 'error' && <FeedbackBanner variant="error" message={message} />}
+        {status === 'error' && <FeedbackBanner surface="light" variant="error" message={message} />}
       </div>
     </AuthLayout>
   );

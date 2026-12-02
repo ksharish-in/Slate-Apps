@@ -138,13 +138,32 @@ export class ClientApiError extends Error {
 }
 
 let inMemoryReviewToken: string | null = null;
+let inMemorySupabaseToken: string | null = null;
 
 export function setReviewAuthToken(token: string | null): void {
   inMemoryReviewToken = token;
+  if (token) {
+    inMemorySupabaseToken = null;
+  }
 }
 
 export function getReviewAuthToken(): string | null {
   return inMemoryReviewToken;
+}
+
+export function setSupabaseAuthToken(token: string | null): void {
+  inMemorySupabaseToken = token;
+  if (token) {
+    inMemoryReviewToken = null;
+  }
+}
+
+export function getSupabaseAuthToken(): string | null {
+  return inMemorySupabaseToken;
+}
+
+function getActiveBearerToken(): string | null {
+  return inMemoryReviewToken ?? inMemorySupabaseToken;
 }
 
 function buildAuthHeaders(extra?: HeadersInit): Record<string, string> {
@@ -152,8 +171,9 @@ function buildAuthHeaders(extra?: HeadersInit): Record<string, string> {
     'Content-Type': 'application/json',
     'X-Requested-With': 'SlateAI',
   };
-  if (inMemoryReviewToken) {
-    base.Authorization = `Bearer ${inMemoryReviewToken}`;
+  const bearer = getActiveBearerToken();
+  if (bearer) {
+    base.Authorization = `Bearer ${bearer}`;
   }
   if (extra && !Array.isArray(extra) && !(extra instanceof Headers)) {
     Object.assign(base, extra);
@@ -205,6 +225,17 @@ export interface SignupResponse {
   requiresEmailVerification: boolean;
   email: string;
   session: SessionBootstrap | null;
+  accessToken?: string | null;
+}
+
+export type LoginResponse = SessionBootstrap & {
+  accessToken?: string | null;
+};
+
+export interface AuthCallbackExchangeResponse {
+  session: SessionBootstrap;
+  accessToken: string | null;
+  type: string | null;
 }
 
 export interface OnboardResponse {
@@ -354,7 +385,7 @@ async function streamAiMessageRequest(
         'Content-Type': 'application/json',
         Accept: 'text/event-stream, application/json',
         'X-Requested-With': 'SlateAI',
-        ...(inMemoryReviewToken ? { Authorization: `Bearer ${inMemoryReviewToken}` } : {}),
+        ...(getActiveBearerToken() ? { Authorization: `Bearer ${getActiveBearerToken()}` } : {}),
       },
       body: JSON.stringify({
         content: payload.content,
@@ -556,9 +587,9 @@ export const slateApi = {
     }
   },
 
-  login: async (payload: { email: string; password: string }): Promise<SessionBootstrap> => {
+  login: async (payload: { email: string; password: string }): Promise<LoginResponse> => {
     try {
-      return await apiRequest<SessionBootstrap>('/api/auth/login', {
+      return await apiRequest<LoginResponse>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
@@ -581,6 +612,18 @@ export const slateApi = {
       );
     }
   },
+
+  exchangeAuthCallback: (payload: {
+    code?: string;
+    tokenHash?: string;
+    type?: 'signup' | 'recovery' | 'email' | 'invite' | 'magiclink' | 'email_change';
+    accessToken?: string;
+    refreshToken?: string;
+  }) =>
+    apiRequest<AuthCallbackExchangeResponse>('/api/auth/session/exchange', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   claimReviewAccess: (payload: { email: string; password: string }) =>
     apiRequest<{
@@ -652,11 +695,15 @@ export const slateApi = {
     const wasStaticDemo = isStaticDemoFallbackActive();
     disableStaticDemoFallback();
     if (wasStaticDemo) {
+      setSupabaseAuthToken(null);
       return { ok: true };
     }
     try {
-      return await apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+      const result = await apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+      setSupabaseAuthToken(null);
+      return result;
     } catch (err) {
+      setSupabaseAuthToken(null);
       if (isApiUnreachableError(err)) {
         if (getSupabaseConfigStatus().publicReady) {
           await createBrowserSupabaseClient().auth.signOut().catch(() => {});

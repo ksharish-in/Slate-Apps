@@ -9,7 +9,12 @@ import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { InteractiveDemoPanel } from '../../components/auth/InteractiveDemoPanel';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
-import { ClientApiError, setReviewAuthToken, slateApi } from '../../lib/api';
+import {
+  ClientApiError,
+  setReviewAuthToken,
+  setSupabaseAuthToken,
+  slateApi,
+} from '../../lib/api';
 import { AppLink, useRouter } from '../../lib/router';
 
 export function SignupPage() {
@@ -76,6 +81,7 @@ export function SignupPage() {
         return;
       }
 
+      setSupabaseAuthToken(result.accessToken ?? null);
       applySession(result.session);
       if (nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')) {
         navigate(nextParam, { replace: true });

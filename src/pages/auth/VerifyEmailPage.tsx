@@ -77,8 +77,8 @@ export function VerifyEmailPage() {
           </div>
         </div>
 
-        {error && <FeedbackBanner variant="error" message={error} />}
-        {success && <FeedbackBanner variant="success" message={success} />}
+        {error && <FeedbackBanner surface="light" variant="error" message={error} />}
+        {success && <FeedbackBanner surface="light" variant="success" message={success} />}
 
         <form onSubmit={handleResend} className="space-y-3" noValidate>
           <div className="space-y-1.5">

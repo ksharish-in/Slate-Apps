@@ -9,7 +9,7 @@
  */
 
 import crypto from 'node:crypto';
-import express, { type Express, type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
   requireAuthenticatedUser,
@@ -39,6 +39,7 @@ import {
   assertValidUuid,
   createSupabaseForExpress,
   csrfOriginGuard,
+  extractSupabaseBearerToken,
   isGoogleOAuthConfigured,
   requireSupabaseConfigured,
   resolveAppOrigin,
@@ -71,6 +72,16 @@ const approvalDecisionSchema = z.object({
 
 const alertStatusSchema = z.object({
   status: z.enum(['acknowledged', 'resolved']),
+});
+
+const sessionExchangeSchema = z.object({
+  code: z.string().trim().min(1).max(2048).optional(),
+  tokenHash: z.string().trim().min(1).max(2048).optional(),
+  type: z
+    .enum(['signup', 'recovery', 'email', 'invite', 'magiclink', 'email_change'])
+    .optional(),
+  accessToken: z.string().trim().min(20).max(8192).optional(),
+  refreshToken: z.string().trim().min(6).max(2048).optional(),
 });
 
 const createTaskSchema = z.object({
@@ -221,70 +232,183 @@ export function createApiApp(): Express {
   // --------------------------------------------------------------------------
   // Authentication Callback (PKCE OAuth, Email Verification & Password Recovery)
   // Supports /auth/callback, /auth/confirm, and /auth/verify email templates.
+  // If neither ?code= nor ?token_hash= is present, falls through to the SPA so
+  // AuthCallbackPage can process #access_token=... hash fragments via /api/auth/session/exchange.
   // --------------------------------------------------------------------------
-  app.get(['/auth/callback', '/auth/confirm', '/auth/verify'], async (req: Request, res: Response) => {
-    const status = getSupabaseConfigStatus();
-    if (!status.publicReady) {
-      res.redirect('/login?error=auth_not_configured');
-      return;
-    }
-
-    const code = typeof req.query.code === 'string' ? req.query.code : null;
-    const tokenHash = typeof req.query.token_hash === 'string' ? req.query.token_hash : null;
-    const type = typeof req.query.type === 'string' ? req.query.type : null;
-    const nextParam = typeof req.query.next === 'string' ? req.query.next : null;
-    const safeNext = sanitizeInternalRedirect(nextParam, '/command-center');
-
-    try {
-      const supabase = createSupabaseForExpress(req, res);
-
-      if (code) {
-        const { error } = await supabase.auth.exchangeCodeForSession(code);
-        if (error) {
-          res.redirect(`/login?error=${encodeURIComponent('Unable to complete sign-in callback.')}`);
-          return;
-        }
-      } else if (tokenHash && type) {
-        const allowedTypes = new Set(['signup', 'recovery', 'email', 'invite', 'magiclink', 'email_change']);
-        if (!allowedTypes.has(type)) {
-          res.redirect('/login?error=invalid_callback_type');
-          return;
-        }
-        const { error } = await supabase.auth.verifyOtp({
-          token_hash: tokenHash,
-          type: type as 'signup' | 'recovery' | 'email' | 'invite' | 'magiclink' | 'email_change',
-        });
-        if (error) {
-          res.redirect(`/login?error=${encodeURIComponent('Verification link is invalid or expired.')}`);
-          return;
-        }
-      } else {
-        res.redirect('/login?error=missing_auth_code');
+  app.get(
+    ['/auth/callback', '/auth/confirm', '/auth/verify'],
+    async (req: Request, res: Response, next: NextFunction) => {
+      const status = getSupabaseConfigStatus();
+      if (!status.publicReady) {
+        res.redirect('/login?error=auth_not_configured');
         return;
       }
 
-      if (type === 'recovery' || safeNext === '/reset-password') {
-        res.redirect('/reset-password');
+      const queryError =
+        (typeof req.query.error_description === 'string' && req.query.error_description) ||
+        (typeof req.query.error === 'string' && req.query.error) ||
+        null;
+      if (queryError) {
+        res.redirect(`/login?error=${encodeURIComponent(queryError.replace(/\+/g, ' '))}`);
         return;
       }
 
-      // Check if user needs onboarding before sending to command center (preserve invite redirects)
-      if (safeNext.startsWith('/invite/')) {
+      const code = typeof req.query.code === 'string' ? req.query.code : null;
+      const tokenHash = typeof req.query.token_hash === 'string' ? req.query.token_hash : null;
+      const rawType = typeof req.query.type === 'string' ? req.query.type.toLowerCase() : null;
+      const nextParam = typeof req.query.next === 'string' ? req.query.next : null;
+      const safeNext = sanitizeInternalRedirect(nextParam, '/command-center');
+
+      // Hash-fragment callbacks (#access_token=...&refresh_token=...) are never sent to the server.
+      // Pass through to the SPA so AuthCallbackPage exchanges them via POST /api/auth/session/exchange.
+      if (!code && !tokenHash) {
+        next();
+        return;
+      }
+
+      try {
+        const supabase = createSupabaseForExpress(req, res);
+
+        if (code) {
+          const { error } = await supabase.auth.exchangeCodeForSession(code);
+          if (error) {
+            const friendly = /code verifier|pkce/i.test(error.message)
+              ? 'Open the confirmation link in the same browser where you requested it, or sign in with your email and password.'
+              : 'This confirmation link is invalid or has expired. Please request a fresh link or sign in.';
+            res.redirect(`/login?error=${encodeURIComponent(friendly)}`);
+            return;
+          }
+        } else if (tokenHash) {
+          const allowedTypes = new Set([
+            'signup',
+            'recovery',
+            'email',
+            'invite',
+            'magiclink',
+            'email_change',
+          ]);
+          const effectiveType = rawType && allowedTypes.has(rawType) ? rawType : 'email';
+          const { error } = await supabase.auth.verifyOtp({
+            token_hash: tokenHash,
+            type: effectiveType as
+              | 'signup'
+              | 'recovery'
+              | 'email'
+              | 'invite'
+              | 'magiclink'
+              | 'email_change',
+          });
+          if (error) {
+            res.redirect(
+              `/login?error=${encodeURIComponent('Verification link is invalid or has expired. Request a new link and try again.')}`,
+            );
+            return;
+          }
+        }
+
+        if (rawType === 'recovery' || safeNext === '/reset-password') {
+          res.redirect('/reset-password');
+          return;
+        }
+
+        // Check if user needs onboarding before sending to command center (preserve invite redirects)
+        if (safeNext.startsWith('/invite/')) {
+          res.redirect(safeNext);
+          return;
+        }
+
+        const session = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        if (session.authenticated && session.needsOnboarding) {
+          res.redirect('/onboarding');
+          return;
+        }
+
         res.redirect(safeNext);
-        return;
+      } catch {
+        res.redirect(
+          `/login?error=${encodeURIComponent('Unable to complete verification. Please try signing in or requesting a new link.')}`,
+        );
       }
+    },
+  );
 
-      const session = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
-      if (session.authenticated && session.needsOnboarding) {
-        res.redirect('/onboarding');
-        return;
+  // Server-side callback token exchange for SPA hash-fragment or query callbacks
+  // (establishes HttpOnly server cookies AND returns an in-memory accessToken for iframe sessions).
+  app.post(
+    '/api/auth/session/exchange',
+    requireSupabaseConfigured,
+    async (req: Request, res: Response) => {
+      try {
+        const input = parseBody(sessionExchangeSchema, req.body);
+        const supabase = createSupabaseForExpress(req, res);
+        let sessionAccessToken: string | null = null;
+
+        if (input.accessToken && input.refreshToken) {
+          const { data, error } = await supabase.auth.setSession({
+            access_token: input.accessToken,
+            refresh_token: input.refreshToken,
+          });
+          if (error) {
+            throw new SupabaseFoundationError({
+              code: 'UNAUTHENTICATED',
+              message: error.message,
+              publicMessage:
+                'This authentication link is invalid or has expired. Please request a fresh link.',
+            });
+          }
+          sessionAccessToken = data.session?.access_token ?? input.accessToken;
+        } else if (input.tokenHash) {
+          const otpType = input.type ?? 'email';
+          const { data, error } = await supabase.auth.verifyOtp({
+            token_hash: input.tokenHash,
+            type: otpType,
+          });
+          if (error) {
+            throw new SupabaseFoundationError({
+              code: 'UNAUTHENTICATED',
+              message: error.message,
+              publicMessage:
+                'This verification link is invalid or has expired. Please request a fresh link.',
+            });
+          }
+          sessionAccessToken = data.session?.access_token ?? null;
+        } else if (input.code) {
+          const { data, error } = await supabase.auth.exchangeCodeForSession(input.code);
+          if (error) {
+            const friendly = /code verifier|pkce/i.test(error.message)
+              ? 'Open the confirmation link in the same browser where you requested it, or sign in directly.'
+              : 'This confirmation link is invalid or has expired. Please request a fresh link.';
+            throw new SupabaseFoundationError({
+              code: 'UNAUTHENTICATED',
+              message: error.message,
+              publicMessage: friendly,
+            });
+          }
+          sessionAccessToken = data.session?.access_token ?? null;
+        } else {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            message: 'Missing callback verification credentials.',
+            publicMessage:
+              'This verification link is missing its security token or has already been used.',
+          });
+        }
+
+        const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        res.status(200).json({
+          session: {
+            ...bootstrap,
+            demoAccessEnabled: isDemoAccessEnabled(),
+            isDemoSession: false,
+          },
+          accessToken: sessionAccessToken,
+          type: input.type ?? null,
+        });
+      } catch (err) {
+        sendApiError(res, err);
       }
-
-      res.redirect(safeNext);
-    } catch {
-      res.redirect('/login?error=callback_failed');
-    }
-  });
+    },
+  );
 
   // --------------------------------------------------------------------------
   // Session Bootstrap
@@ -352,22 +476,64 @@ export function createApiApp(): Express {
       });
 
       if (error) {
+        const msg = error.message || '';
+        if (error.status === 429 || /rate limit|security purposes|after \d+ seconds/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            statusCode: 429,
+            message: msg,
+            publicMessage:
+              'Too many verification emails were sent recently. Please wait a minute and try again.',
+          });
+        }
+        if (error.status === 422 || /already registered|already exists/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: 'CONFLICT',
+            message: msg,
+            publicMessage:
+              'An account with this email already exists. Please sign in or reset your password.',
+          });
+        }
+        if (/signups not allowed|signup.*disabled/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: 'FORBIDDEN',
+            message: msg,
+            publicMessage:
+              'New account sign-ups are currently disabled in Supabase Authentication settings.',
+          });
+        }
         throw new SupabaseFoundationError({
-          code: error.status === 422 ? 'CONFLICT' : 'VALIDATION_ERROR',
-          message: error.message,
-          publicMessage: error.message,
+          code: 'VALIDATION_ERROR',
+          message: msg,
+          publicMessage: msg || 'Unable to create your account right now.',
+        });
+      }
+
+      // When Confirm Email is enabled in Supabase, signing up with an already-registered email
+      // returns a user object with an empty `identities` array and sends no verification email.
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        throw new SupabaseFoundationError({
+          code: 'CONFLICT',
+          message: 'Account already exists for this email.',
+          publicMessage:
+            'An account with this email already exists. Please sign in or use Forgot password.',
         });
       }
 
       const requiresEmailVerification = !data.session;
       const bootstrap = data.session
-        ? await buildSessionBootstrap(supabase, isGoogleOAuthConfigured())
+        ? {
+            ...(await buildSessionBootstrap(supabase, isGoogleOAuthConfigured())),
+            demoAccessEnabled: isDemoAccessEnabled(),
+            isDemoSession: false,
+          }
         : null;
 
       res.status(201).json({
         requiresEmailVerification,
         email: input.email,
         session: bootstrap,
+        accessToken: data.session?.access_token ?? null,
       });
     } catch (err) {
       sendApiError(res, err);
@@ -379,24 +545,38 @@ export function createApiApp(): Express {
       const input = parseBody(loginSchema, req.body);
       const supabase = createSupabaseForExpress(req, res);
 
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: input.email,
         password: input.password,
       });
 
       if (error) {
-        const isUnconfirmed = /email not confirmed/i.test(error.message);
+        const msg = error.message || '';
+        const isUnconfirmed = /email not confirmed/i.test(msg);
+        if (error.status === 429 || /rate limit/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            statusCode: 429,
+            message: msg,
+            publicMessage: 'Too many sign-in attempts. Please wait a minute and try again.',
+          });
+        }
         throw new SupabaseFoundationError({
           code: 'UNAUTHENTICATED',
-          message: error.message,
+          message: msg,
           publicMessage: isUnconfirmed
-            ? 'Please verify your email address before signing in.'
+            ? 'Your email address is not verified yet. Open the confirmation link in your inbox or resend the verification email below.'
             : 'Invalid email address or password.',
         });
       }
 
       const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
-      res.status(200).json(bootstrap);
+      res.status(200).json({
+        ...bootstrap,
+        accessToken: data.session?.access_token ?? null,
+        demoAccessEnabled: isDemoAccessEnabled(),
+        isDemoSession: false,
+      });
     } catch (err) {
       sendApiError(res, err);
     }
@@ -430,16 +610,23 @@ export function createApiApp(): Express {
         });
 
         if (error) {
+          const isRateLimit =
+            error.status === 429 ||
+            /rate limit|security purposes|after \d+ seconds/i.test(error.message);
           throw new SupabaseFoundationError({
             code: 'VALIDATION_ERROR',
+            statusCode: isRateLimit ? 429 : 400,
             message: error.message,
-            publicMessage: 'Unable to resend verification email right now. Please try again shortly.',
+            publicMessage: isRateLimit
+              ? 'Please wait a minute before requesting another verification email.'
+              : 'Unable to resend verification email right now. Please try again shortly.',
           });
         }
 
         res.status(200).json({
           ok: true,
-          message: 'If an unverified account exists for this email, a new verification link has been sent.',
+          message:
+            'If an unverified account exists for this email, a new verification link has been sent. Check your inbox and spam folder.',
         });
       } catch (err) {
         sendApiError(res, err);
@@ -456,15 +643,39 @@ export function createApiApp(): Express {
         const supabase = createSupabaseForExpress(req, res);
         const origin = resolveAppOrigin(req);
 
-        await supabase.auth.resetPasswordForEmail(input.email, {
+        const { error } = await supabase.auth.resetPasswordForEmail(input.email, {
           redirectTo: `${origin}/auth/callback?type=recovery&next=${encodeURIComponent('/reset-password')}`,
         });
 
-        // Always return generic confirmation to prevent account enumeration
+        if (error) {
+          const msg = error.message || '';
+          if (
+            error.status === 429 ||
+            /rate limit|security purposes|after \d+ seconds/i.test(msg)
+          ) {
+            throw new SupabaseFoundationError({
+              code: 'VALIDATION_ERROR',
+              statusCode: 429,
+              message: msg,
+              publicMessage:
+                'Too many reset emails were sent recently. Please wait a minute and try again.',
+            });
+          }
+          if (/redirect|not allowed/i.test(msg)) {
+            throw new SupabaseFoundationError({
+              code: 'VALIDATION_ERROR',
+              message: msg,
+              publicMessage:
+                'Password reset redirect URL is not allowlisted in Supabase Auth URL Configuration.',
+            });
+          }
+        }
+
+        // Return non-enumerating confirmation for normal / unknown-email outcomes
         res.status(200).json({
           ok: true,
           message:
-            'If an account matches that email address, a password reset link has been sent.',
+            'If an account matches that email address, a password reset link has been sent. Check your inbox and spam folder.',
         });
       } catch (err) {
         sendApiError(res, err);
@@ -486,11 +697,44 @@ export function createApiApp(): Express {
         });
 
         if (error) {
-          throw new SupabaseFoundationError({
-            code: 'VALIDATION_ERROR',
-            message: error.message,
-            publicMessage: error.message,
-          });
+          const bearerJwt = extractSupabaseBearerToken(req);
+          if (bearerJwt && /auth session missing/i.test(error.message)) {
+            // Fallback for iframe sessions where cookies are blocked: update password directly
+            // with the already-verified user's own Bearer access token against GoTrue.
+            const { url, publishableKey } = getPublicSupabaseEnv();
+            const updateRes = await fetch(`${url.replace(/\/+$/, '')}/auth/v1/user`, {
+              method: 'PUT',
+              headers: {
+                apikey: publishableKey,
+                Authorization: `Bearer ${bearerJwt}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ password: input.password }),
+            });
+            if (!updateRes.ok) {
+              const errBody = (await updateRes.json().catch(() => null)) as {
+                msg?: string;
+                message?: string;
+                error_description?: string;
+              } | null;
+              const detail =
+                errBody?.msg ||
+                errBody?.message ||
+                errBody?.error_description ||
+                'Unable to update password. Request a fresh reset link and try again.';
+              throw new SupabaseFoundationError({
+                code: 'VALIDATION_ERROR',
+                message: detail,
+                publicMessage: detail,
+              });
+            }
+          } else {
+            throw new SupabaseFoundationError({
+              code: 'VALIDATION_ERROR',
+              message: error.message,
+              publicMessage: error.message,
+            });
+          }
         }
 
         res.status(200).json({ ok: true });

@@ -5,7 +5,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { SessionBootstrap } from '../../server/session-context';
-import { setReviewAuthToken, slateApi } from '../lib/api';
+import { setReviewAuthToken, setSupabaseAuthToken, slateApi } from '../lib/api';
 
 interface AuthContextValue {
   session: SessionBootstrap | null;
@@ -54,6 +54,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await slateApi.logout();
     } finally {
       setReviewAuthToken(null);
+      setSupabaseAuthToken(null);
       const fresh = await slateApi.getSession().catch(() => null);
       if (fresh) {
         setSession(fresh);

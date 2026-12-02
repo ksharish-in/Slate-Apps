@@ -8,7 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolvePlatformAdminContext } from '../lib/admin/platform-auth';
 import type { PlatformAdminRole } from '../lib/billing/types';
 import { getVerifiedUser, requireOrganizationAccess } from '../lib/supabase/auth';
-import { normalizeSupabaseError } from '../lib/supabase/errors';
+import { SupabaseFoundationError, normalizeSupabaseError } from '../lib/supabase/errors';
 import type {
   AccountType,
   Database,
@@ -185,6 +185,16 @@ export async function buildSessionBootstrap(
     : { isPlatformAdmin: false, role: null };
 
   if (memError) {
+    const pgCode = (memError as { code?: string }).code ?? '';
+    const msg = memError.message ?? '';
+    if (pgCode === 'PGRST205' || pgCode === '42P01' || /could not find the table|relation .* does not exist/i.test(msg)) {
+      throw new SupabaseFoundationError({
+        code: 'DATABASE_ERROR',
+        message: msg,
+        publicMessage:
+          'Your Supabase account signed in, but Slate AI database tables are not initialized yet. Run the core SQL migrations in your Supabase SQL Editor and try again.',
+      });
+    }
     throw normalizeSupabaseError(memError);
   }
 

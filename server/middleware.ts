@@ -25,12 +25,22 @@ export function isHttpsRequest(req: Request): boolean {
   return req.secure;
 }
 
+const SUPABASE_JWT_REGEX = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+function isLocalhostOrigin(origin: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(origin);
+}
+
+export function extractSupabaseBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string') return null;
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  const token = match?.[1]?.trim();
+  if (!token || token.startsWith('slate_rev_')) return null;
+  return SUPABASE_JWT_REGEX.test(token) ? token : null;
+}
+
 export function resolveAppOrigin(req: Request): string {
-  const configured =
-    process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim();
-  if (configured && /^https?:\/\//i.test(configured) && !configured.includes('MY_APP_URL')) {
-    return configured.replace(/\/+$/, '');
-  }
   const proto = isHttpsRequest(req) ? 'https' : 'http';
   const host =
     (typeof req.headers['x-forwarded-host'] === 'string'
@@ -38,7 +48,19 @@ export function resolveAppOrigin(req: Request): string {
       : undefined) ||
     req.headers.host ||
     'localhost:3000';
-  return `${proto}://${host}`;
+  const requestOrigin = `${proto}://${host}`;
+
+  const configured =
+    process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim();
+  if (
+    configured &&
+    /^https?:\/\//i.test(configured) &&
+    !configured.includes('MY_APP_URL') &&
+    (!isLocalhostOrigin(configured) || isLocalhostOrigin(requestOrigin))
+  ) {
+    return configured.replace(/\/+$/, '');
+  }
+  return requestOrigin;
 }
 
 export function isGoogleOAuthConfigured(): boolean {
@@ -58,8 +80,10 @@ export function assertValidUuid(value: string | undefined, label: string): strin
 
 /**
  * Creates a cookie-bound @supabase/ssr client for an Express HTTP request/response.
- * Uses HttpOnly cookies; applies Secure + SameSite=None + Partitioned over HTTPS
- * (so cross-site iframe previews and OAuth redirects work reliably) and SameSite=Lax on localhost HTTP.
+ * Uses HttpOnly cookies (Secure + SameSite=None + Partitioned over HTTPS, SameSite=Lax on HTTP).
+ * When an embedded preview iframe blocks third-party cookies, falls back cleanly to a
+ * server-verified Supabase Bearer JWT passed in Authorization (never trusting client claims
+ * without Supabase Auth verification, and keeping PostgreSQL RLS active).
  */
 export function createSupabaseForExpress(
   req: Request,
@@ -69,14 +93,28 @@ export function createSupabaseForExpress(
   const secure = isHttpsRequest(req);
   const rawCookieHeader =
     typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+  const parsedCookies = parseCookieHeader(rawCookieHeader).map((cookie) => ({
+    name: cookie.name,
+    value: cookie.value ?? '',
+  }));
+  const hasSupabaseAuthCookie = parsedCookies.some(
+    (c) => /^sb-.*-auth-token/i.test(c.name) && Boolean(c.value),
+  );
+  const bearerJwt = extractSupabaseBearerToken(req);
 
-  return createServerClient<Database>(url, publishableKey, {
+  const client = createServerClient<Database>(url, publishableKey, {
+    ...(bearerJwt && !hasSupabaseAuthCookie
+      ? {
+          global: {
+            headers: {
+              Authorization: `Bearer ${bearerJwt}`,
+            },
+          },
+        }
+      : {}),
     cookies: {
       getAll() {
-        return parseCookieHeader(rawCookieHeader).map((cookie) => ({
-          name: cookie.name,
-          value: cookie.value ?? '',
-        }));
+        return parsedCookies;
       },
       setAll(cookiesToSet) {
         const existing = res.getHeader('Set-Cookie');
@@ -107,6 +145,24 @@ export function createSupabaseForExpress(
       },
     },
   });
+
+  if (bearerJwt) {
+    const originalGetUser = client.auth.getUser.bind(client.auth);
+    client.auth.getUser = (async (jwt?: string) => {
+      if (jwt) {
+        return originalGetUser(jwt);
+      }
+      if (hasSupabaseAuthCookie) {
+        const cookieRes = await originalGetUser();
+        if (!cookieRes.error && cookieRes.data.user) {
+          return cookieRes;
+        }
+      }
+      return originalGetUser(bearerJwt);
+    }) as typeof client.auth.getUser;
+  }
+
+  return client;
 }
 
 /**

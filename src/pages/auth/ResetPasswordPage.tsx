@@ -3,23 +3,70 @@
  * Reached after Supabase Auth recovery callback establishes a verified server session.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Loader2 } from 'lucide-react';
 import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
-import { ClientApiError, slateApi } from '../../lib/api';
+import { ClientApiError, setSupabaseAuthToken, slateApi } from '../../lib/api';
 import { AppLink, useRouter } from '../../lib/router';
 
 export function ResetPasswordPage() {
-  const { session, refreshSession } = useAuth();
-  const { navigate } = useRouter();
+  const { session, applySession, refreshSession } = useAuth();
+  const { navigate, searchParams } = useRouter();
 
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [exchangingRecovery, setExchangingRecovery] = useState(false);
   const [invalidField, setInvalidField] = useState<'password' | 'confirm' | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+    const accessToken = hashParams.get('access_token') ?? undefined;
+    const refreshToken = hashParams.get('refresh_token') ?? undefined;
+    const code = searchParams.get('code') ?? undefined;
+    const tokenHash = searchParams.get('token_hash') ?? hashParams.get('token_hash') ?? undefined;
+
+    if (!((accessToken && refreshToken) || code || tokenHash)) {
+      return;
+    }
+
+    let active = true;
+    setExchangingRecovery(true);
+    setError(null);
+
+    void slateApi
+      .exchangeAuthCallback({
+        code,
+        tokenHash,
+        type: 'recovery',
+        accessToken,
+        refreshToken,
+      })
+      .then((res) => {
+        if (!active) return;
+        setSupabaseAuthToken(res.accessToken);
+        applySession(res.session);
+        window.history.replaceState({}, '', window.location.pathname);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          err instanceof ClientApiError
+            ? err.message
+            : 'This password reset link is invalid or has expired. Please request a new one.',
+        );
+      })
+      .finally(() => {
+        if (active) setExchangingRecovery(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [searchParams, applySession]);
 
   const checks = useMemo(
     () => [
@@ -84,7 +131,14 @@ export function ResetPasswordPage() {
       }
     >
       <div className="space-y-4">
-        {session && session.configured && !session.authenticated && (
+        {exchangingRecovery && (
+          <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-700">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#4B6E10]" aria-hidden="true" />
+            <span>Verifying your secure recovery link...</span>
+          </div>
+        )}
+
+        {!exchangingRecovery && session && session.configured && !session.authenticated && (
           <FeedbackBanner
             surface="light"
             variant="warning"
@@ -172,7 +226,7 @@ export function ResetPasswordPage() {
 
           <button
             type="submit"
-            disabled={submitting || !session?.authenticated}
+            disabled={submitting || exchangingRecovery || !session?.authenticated}
             className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
           >
             {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
