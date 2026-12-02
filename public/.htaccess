@@ -7,6 +7,10 @@ Options -MultiViews
 RewriteEngine On
 RewriteBase /
 
+# Strip www. from www.one.slateai.dev so only https://one.slateai.dev is used
+RewriteCond %{HTTP_HOST} ^www\.one\.slateai\.dev$ [NC]
+RewriteRule ^(.*)$ https://one.slateai.dev/$1 [R=301,L]
+
 # Never rewrite direct requests to index.html
 RewriteRule ^index\.html$ - [L]
 

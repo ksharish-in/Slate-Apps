@@ -130,7 +130,7 @@ const SLATE_LAYERS: SlateLayerItem[] = [
 ];
 
 export interface FuturisticAuthShellProps {
-  mode: 'login' | 'signup' | 'password';
+  mode: 'login' | 'signup' | 'password' | 'verify';
   nextParam?: string | null;
   title: string;
   subtitle: string;

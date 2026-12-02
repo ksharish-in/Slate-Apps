@@ -119,23 +119,10 @@ import {
   handleStaticDemoRequest,
   isStaticDemoFallbackActive,
 } from './static-demo-fallback';
+import { ClientApiError, type ApiErrorShape } from './api-error';
+import { handleBrowserSupabaseFallback } from './browser-supabase-fallback';
 
-export interface ApiErrorShape {
-  code: string;
-  message: string;
-}
-
-export class ClientApiError extends Error {
-  public readonly status: number;
-  public readonly code: string;
-
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.name = 'ClientApiError';
-    this.status = status;
-    this.code = code;
-  }
-}
+export { ClientApiError, type ApiErrorShape };
 
 let inMemoryReviewToken: string | null = null;
 let inMemorySupabaseToken: string | null = null;
@@ -181,9 +168,20 @@ function buildAuthHeaders(extra?: HeadersInit): Record<string, string> {
   return base;
 }
 
+let detectedStaticHostNoApi = false;
+
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (isStaticDemoFallbackActive()) {
     return handleStaticDemoRequest<T>(path, init);
+  }
+
+  const canUseBrowserSupabaseFallback =
+    path.startsWith('/api/') &&
+    path !== '/api/demo/login' &&
+    getSupabaseConfigStatus().publicReady;
+
+  if (detectedStaticHostNoApi && canUseBrowserSupabaseFallback) {
+    return handleBrowserSupabaseFallback<T>(path, init);
   }
 
   const response = await fetch(path, {
@@ -192,6 +190,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     headers: buildAuthHeaders(init?.headers),
   });
 
+  const contentType = response.headers.get('content-type') ?? '';
   const text = await response.text();
   let parsed: unknown = null;
   if (text) {
@@ -202,13 +201,34 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
 
+  const isHtmlStaticFallback =
+    path.startsWith('/api/') &&
+    parsed === null &&
+    (contentType.includes('text/html') || text.trimStart().startsWith('<'));
+
+  if (isHtmlStaticFallback) {
+    if (canUseBrowserSupabaseFallback) {
+      detectedStaticHostNoApi = true;
+      return handleBrowserSupabaseFallback<T>(path, init);
+    }
+    throw new ClientApiError(
+      404,
+      'API_UNREACHABLE',
+      'Slate AI backend API is unreachable on this static host and public Supabase build variables (NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) are missing.',
+    );
+  }
+
   if (!response.ok) {
     const errObj = (parsed as { error?: ApiErrorShape } | null)?.error;
-    if (response.status === 404 && !errObj && path.startsWith('/api/')) {
+    if ((response.status === 404 || response.status === 405) && !errObj && path.startsWith('/api/')) {
+      if (canUseBrowserSupabaseFallback) {
+        detectedStaticHostNoApi = true;
+        return handleBrowserSupabaseFallback<T>(path, init);
+      }
       throw new ClientApiError(
         404,
         'API_UNREACHABLE',
-        'Slate AI backend API is unreachable (HTTP 404). Configure Hostinger as a Node.js web app (build: "npm run build", start: "npm start", entry: "server.mjs"), or click "Try Interactive Demo" below.',
+        'Slate AI backend API is unreachable on this host and public Supabase build variables (NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) are missing.',
       );
     }
     throw new ClientApiError(
@@ -375,6 +395,14 @@ async function streamAiMessageRequest(
     return demoResponse;
   }
 
+  if (detectedStaticHostNoApi) {
+    throw new ClientApiError(
+      503,
+      'SERVER_RUNTIME_REQUIRED',
+      'Ask Slate live AI requires the Slate AI Node.js server (`npm start`, entry: `server.mjs`). Switch your Hostinger site from Static Hosting to Node.js Web App with `GEMINI_API_KEY` configured.',
+    );
+  }
+
   const response = await fetch(
     `/api/ai/conversations/${encodeURIComponent(conversationId)}/messages`,
     {
@@ -397,13 +425,27 @@ async function streamAiMessageRequest(
   );
 
   const contentType = response.headers.get('content-type') ?? '';
-  if (!response.ok) {
+  if (!response.ok || contentType.includes('text/html')) {
     const text = await response.text();
     let errObj: ApiErrorShape | undefined;
     try {
       errObj = (JSON.parse(text) as { error?: ApiErrorShape }).error;
     } catch {
       errObj = undefined;
+    }
+    if (
+      !errObj &&
+      (response.status === 404 ||
+        response.status === 405 ||
+        contentType.includes('text/html') ||
+        text.trimStart().startsWith('<'))
+    ) {
+      detectedStaticHostNoApi = true;
+      throw new ClientApiError(
+        503,
+        'SERVER_RUNTIME_REQUIRED',
+        'Ask Slate live AI requires the Slate AI Node.js server (`npm start`, entry: `server.mjs`). Switch your Hostinger site from Static Hosting to Node.js Web App with `GEMINI_API_KEY` configured.',
+      );
     }
     throw new ClientApiError(
       response.status,
@@ -521,33 +563,7 @@ export const slateApi = {
       if (!isApiUnreachableError(err)) {
         throw err;
       }
-      const configStatus = getSupabaseConfigStatus();
-      if (configStatus.publicReady) {
-        try {
-          const client = createBrowserSupabaseClient();
-          const { data } = await client.auth.getUser();
-          if (data.user) {
-            const fullName =
-              typeof data.user.user_metadata?.full_name === 'string'
-                ? data.user.user_metadata.full_name
-                : null;
-            return {
-              ...buildUnauthenticatedStaticSession(true),
-              authenticated: true,
-              needsOnboarding: true,
-              user: {
-                id: data.user.id,
-                email: data.user.email ?? '',
-                fullName,
-                emailVerified: Boolean(data.user.email_confirmed_at),
-              },
-            };
-          }
-        } catch {
-          // Fall through to unauthenticated static bootstrap
-        }
-      }
-      return buildUnauthenticatedStaticSession(configStatus.publicReady);
+      return buildUnauthenticatedStaticSession(getSupabaseConfigStatus().publicReady);
     }
   },
 
@@ -556,62 +572,17 @@ export const slateApi = {
     email: string;
     password: string;
     next?: string;
-  }): Promise<SignupResponse> => {
-    try {
-      return await apiRequest<SignupResponse>('/api/auth/signup', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      if (!isApiUnreachableError(err) || !getSupabaseConfigStatus().publicReady) {
-        throw err;
-      }
-      const client = createBrowserSupabaseClient();
-      const { data, error } = await client.auth.signUp({
-        email: payload.email.trim(),
-        password: payload.password,
-        options: {
-          data: { full_name: payload.fullName.trim() },
-          emailRedirectTo: `${window.location.origin}/auth/callback`,
-        },
-      });
-      if (error) {
-        throw new ClientApiError(400, 'SIGNUP_FAILED', error.message);
-      }
-      const requiresEmailVerification = !data.session;
-      return {
-        requiresEmailVerification,
-        email: payload.email.trim(),
-        session: data.session ? await slateApi.getSession() : null,
-      };
-    }
-  },
+  }): Promise<SignupResponse> =>
+    apiRequest<SignupResponse>('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
-  login: async (payload: { email: string; password: string }): Promise<LoginResponse> => {
-    try {
-      return await apiRequest<LoginResponse>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      if (!isApiUnreachableError(err) || !getSupabaseConfigStatus().publicReady) {
-        throw err;
-      }
-      const client = createBrowserSupabaseClient();
-      const { error } = await client.auth.signInWithPassword({
-        email: payload.email.trim(),
-        password: payload.password,
-      });
-      if (error) {
-        throw new ClientApiError(401, 'LOGIN_FAILED', error.message);
-      }
-      throw new ClientApiError(
-        503,
-        'API_UNREACHABLE',
-        'Your Supabase credentials verified, but the Slate AI Node.js API server is not running on this host (HTTP 404 on /api/*). Set Hostinger to Node.js Web App ("npm start", entry: server.mjs) or click "Try Interactive Demo".',
-      );
-    }
-  },
+  login: async (payload: { email: string; password: string }): Promise<LoginResponse> =>
+    apiRequest<LoginResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   exchangeAuthCallback: (payload: {
     code?: string;
@@ -731,8 +702,12 @@ export const slateApi = {
         throw err;
       }
       const client = createBrowserSupabaseClient();
+      const normalizedOrigin = window.location.origin.replace(
+        /^(https?:\/\/)www\.(one\.slateai\.dev)(:\d+)?$/i,
+        '$1$2$3',
+      );
       const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: `${window.location.origin}/auth/reset-password`,
+        redirectTo: `${normalizedOrigin}/auth/reset-password`,
       });
       if (error) {
         throw new ClientApiError(400, 'RESET_FAILED', error.message);

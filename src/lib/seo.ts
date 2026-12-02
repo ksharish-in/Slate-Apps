@@ -278,7 +278,10 @@ export function applyRouteSeo(pathname: string): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
   const seo = resolveRouteSeo(pathname);
-  const origin = window.location.origin;
+  const origin = window.location.origin.replace(
+    /^(https?:\/\/)www\.(one\.slateai\.dev)(:\d+)?$/i,
+    '$1$2$3',
+  );
   const cleanPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
   const canonicalUrl = `${origin}${cleanPath}`;
   const absoluteOgImage = `${origin}${BRAND_FAVICON_PATH}`;

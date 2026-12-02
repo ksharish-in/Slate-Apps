@@ -40,6 +40,12 @@ export function extractSupabaseBearerToken(req: Request): string | null {
   return SUPABASE_JWT_REGEX.test(token) ? token : null;
 }
 
+function normalizeCanonicalOrigin(origin: string): string {
+  return origin
+    .replace(/\/+$/, '')
+    .replace(/^(https?:\/\/)www\.(one\.slateai\.dev)(:\d+)?$/i, '$1$2$3');
+}
+
 export function resolveAppOrigin(req: Request): string {
   const proto = isHttpsRequest(req) ? 'https' : 'http';
   const host =
@@ -48,7 +54,7 @@ export function resolveAppOrigin(req: Request): string {
       : undefined) ||
     req.headers.host ||
     'localhost:3000';
-  const requestOrigin = `${proto}://${host}`;
+  const requestOrigin = normalizeCanonicalOrigin(`${proto}://${host}`);
 
   const configured =
     process.env.NEXT_PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim();
@@ -58,7 +64,7 @@ export function resolveAppOrigin(req: Request): string {
     !configured.includes('MY_APP_URL') &&
     (!isLocalhostOrigin(configured) || isLocalhostOrigin(requestOrigin))
   ) {
-    return configured.replace(/\/+$/, '');
+    return normalizeCanonicalOrigin(configured);
   }
   return requestOrigin;
 }

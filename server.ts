@@ -9,17 +9,19 @@
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createApiApp } from './server/app';
 
 const PORT = Number(process.env.PORT ?? 3000);
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 function resolveDistDir(): string {
   const cwdDist = path.resolve(process.cwd(), 'dist');
   if (fs.existsSync(path.join(cwdDist, 'index.html'))) {
     return cwdDist;
   }
-  return path.resolve(import.meta.dirname, 'dist');
+  return path.resolve(SERVER_DIR, 'dist');
 }
 
 const DIST_DIR = resolveDistDir();

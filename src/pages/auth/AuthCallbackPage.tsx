@@ -7,7 +7,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2 } from 'lucide-react';
-import { AuthLayout } from '../../components/auth/AuthLayout';
+import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
 import { ClientApiError, setSupabaseAuthToken, slateApi } from '../../lib/api';
@@ -140,7 +140,8 @@ export function AuthCallbackPage() {
   }, [searchParams, applySession, refreshSession, navigate]);
 
   return (
-    <AuthLayout
+    <FuturisticAuthShell
+      mode="verify"
       title={
         status === 'verifying'
           ? 'Verifying your account'
@@ -156,21 +157,18 @@ export function AuthCallbackPage() {
             : 'The confirmation link may have expired or already been used.'
       }
       footer={
-        <div className="flex items-center justify-center gap-4">
+        <div className="flex items-center justify-between gap-4">
           <AppLink
             href="/login"
-            className="font-medium text-slate-900 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-900"
+            className="font-medium text-slate-950 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-950 whitespace-nowrap"
           >
             Go to sign in
           </AppLink>
-          <span className="text-slate-300" aria-hidden="true">
-            ·
-          </span>
           <AppLink
             href="/verify-email"
-            className="font-medium text-slate-700 underline decoration-slate-300 underline-offset-4 hover:text-slate-900"
+            className="font-medium text-slate-700 underline decoration-slate-300 underline-offset-4 hover:text-slate-950 whitespace-nowrap"
           >
-            Resend verification email
+            Resend verification
           </AppLink>
         </div>
       }
@@ -198,8 +196,26 @@ export function AuthCallbackPage() {
           </div>
         )}
 
-        {status === 'error' && <FeedbackBanner surface="light" variant="error" message={message} />}
+        {status === 'error' && (
+          <div className="space-y-4">
+            <FeedbackBanner surface="light" variant="error" message={message} />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <AppLink
+                href="/login"
+                className="flex h-11 items-center justify-center rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+              >
+                Go to sign in
+              </AppLink>
+              <AppLink
+                href="/verify-email"
+                className="flex h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-900 transition-colors hover:bg-slate-50 whitespace-nowrap"
+              >
+                Resend link
+              </AppLink>
+            </div>
+          </div>
+        )}
       </div>
-    </AuthLayout>
+    </FuturisticAuthShell>
   );
 }

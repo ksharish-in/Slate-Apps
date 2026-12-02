@@ -5,7 +5,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Loader2 } from 'lucide-react';
-import { AuthLayout } from '../../components/auth/AuthLayout';
+import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
 import { ClientApiError, slateApi, type InvitationPreview } from '../../lib/api';
@@ -68,27 +68,31 @@ export function InviteAcceptPage({ token }: { token: string }) {
   const isActionable = preview?.status === 'pending';
 
   return (
-    <AuthLayout
+    <FuturisticAuthShell
+      mode="verify"
       title="Organization invitation"
       subtitle="Review the workspace invitation details below before joining."
       footer={
-        <AppLink
-          href={session?.authenticated ? '/command-center' : '/login'}
-          className="font-medium text-slate-900 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-900"
-        >
-          {session?.authenticated ? 'Go to Command Center' : 'Return to sign in'}
-        </AppLink>
+        <p className="flex items-center justify-between gap-4">
+          <span>{session?.authenticated ? 'Already in your workspace?' : 'Need a different account?'}</span>
+          <AppLink
+            href={session?.authenticated ? '/command-center' : '/login'}
+            className="font-medium text-slate-950 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-950 whitespace-nowrap shrink-0"
+          >
+            {session?.authenticated ? 'Go to Command Center' : 'Return to sign in'}
+          </AppLink>
+        </p>
       }
     >
-      <div className="space-y-5">
+      <div className="space-y-4">
         {loading && (
-          <div className="flex items-center gap-2.5 py-6 text-sm text-slate-600">
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-4 text-sm text-slate-600">
+            <Loader2 className="h-4 w-4 animate-spin text-[#4B6E10]" aria-hidden="true" />
             <span>Verifying invitation link...</span>
           </div>
         )}
 
-        {error && <FeedbackBanner variant="error" message={error} />}
+        {error && <FeedbackBanner surface="light" variant="error" message={error} />}
 
         {!loading && preview && (
           <div className="space-y-5">
@@ -119,6 +123,7 @@ export function InviteAcceptPage({ token }: { token: string }) {
 
             {!isActionable && (
               <FeedbackBanner
+                surface="light"
                 variant="warning"
                 message={`This invitation is ${preview.status} and can no longer be accepted. Ask an organization administrator for a new invite link.`}
               />
@@ -175,6 +180,6 @@ export function InviteAcceptPage({ token }: { token: string }) {
           </div>
         )}
       </div>
-    </AuthLayout>
+    </FuturisticAuthShell>
   );
 }

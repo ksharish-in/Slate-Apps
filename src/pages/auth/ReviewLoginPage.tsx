@@ -11,7 +11,7 @@
 
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, KeyRound, Loader2, ShieldCheck } from 'lucide-react';
-import { AuthLayout } from '../../components/auth/AuthLayout';
+import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
 import { ClientApiError, setReviewAuthToken, slateApi } from '../../lib/api';
@@ -114,7 +114,9 @@ export function ReviewLoginPage() {
   };
 
   return (
-    <AuthLayout
+    <FuturisticAuthShell
+      mode="login"
+      hideModeSwitch
       title={needsFirstRunClaim ? 'Set up Review Access' : 'Screen Review Sign In'}
       subtitle={
         !reviewAvailable
@@ -139,10 +141,11 @@ export function ReviewLoginPage() {
         </div>
       }
     >
-      <div className="space-y-5">
+      <div className="space-y-4">
         {!reviewAvailable ? (
           <>
             <FeedbackBanner
+              surface="light"
               variant="info"
               title="Screen Review Mode disabled"
               message="Supabase authentication is already configured on this server. Sign in through the standard login page to access your workspaces."
@@ -158,6 +161,7 @@ export function ReviewLoginPage() {
         ) : (
           <>
             <FeedbackBanner
+              surface="light"
               variant="info"
               title={
                 needsFirstRunClaim
@@ -173,7 +177,7 @@ export function ReviewLoginPage() {
               }
             />
 
-            {error && <FeedbackBanner variant="error" message={error} />}
+            {error && <FeedbackBanner surface="light" variant="error" message={error} />}
 
             <form onSubmit={handleSubmit} className="space-y-4" noValidate>
               <div className="space-y-1.5">
@@ -265,6 +269,6 @@ export function ReviewLoginPage() {
           </>
         )}
       </div>
-    </AuthLayout>
+    </FuturisticAuthShell>
   );
 }
