@@ -604,19 +604,45 @@ export const slateApi = {
       body: JSON.stringify(payload),
     }),
 
-  loginDemo: async () => {
+  loginDemo: async (payload: { fullName: string; email: string; source?: string }) => {
+    const cleanPayload = {
+      fullName: payload.fullName.trim(),
+      email: payload.email.trim().toLowerCase(),
+      source: payload.source?.trim() || 'interactive_demo',
+    };
     try {
       return await apiRequest<{
         token: string;
         expiresAt: string;
         ttlSeconds: number;
         session: SessionBootstrap;
+        leadSaved?: boolean;
       }>('/api/demo/login', {
         method: 'POST',
+        body: JSON.stringify(cleanPayload),
       });
     } catch (err) {
       if (isApiUnreachableError(err)) {
-        return enableStaticDemoFallback();
+        if (getSupabaseConfigStatus().publicReady) {
+          try {
+            const client = createBrowserSupabaseClient();
+            await client.from('demo_leads').insert({
+              full_name: cleanPayload.fullName,
+              email: cleanPayload.email,
+              source: cleanPayload.source,
+              user_agent:
+                typeof navigator !== 'undefined' && navigator.userAgent
+                  ? navigator.userAgent.slice(0, 512)
+                  : null,
+            });
+          } catch {
+            // Best-effort lead persistence in static-only mode; never block demo entry
+          }
+        }
+        return enableStaticDemoFallback({
+          fullName: cleanPayload.fullName,
+          email: cleanPayload.email,
+        });
       }
       throw err;
     }

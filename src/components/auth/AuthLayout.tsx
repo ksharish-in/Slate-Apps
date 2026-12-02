@@ -170,6 +170,7 @@ export function AuthLayout({
           {isUnconfigured && !session?.reviewAccess?.available && (
             <div className="mt-6">
               <FeedbackBanner
+                surface="light"
                 variant="warning"
                 title="Supabase connection required"
                 message="Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, and SUPABASE_SECRET_KEY in your environment and apply migrations in supabase/migrations/ to enable live authentication."
@@ -186,8 +187,18 @@ export function AuthLayout({
           )}
         </div>
 
-        <footer className="mx-auto w-full max-w-[420px] text-xs text-slate-500">
-          Slate AI · Protected by Supabase Auth and PostgreSQL Row Level Security
+        <footer className="mx-auto flex w-full max-w-[420px] flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+          <a
+            href="https://www.slateai.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 font-medium text-slate-800 underline decoration-slate-300 underline-offset-4 transition-colors hover:text-slate-950 hover:decoration-slate-950"
+          >
+            <SlateBrandIcon size={14} className="h-3.5 w-3.5 rounded-[3px]" />
+            <span>slateai.dev</span>
+          </a>
+          <span aria-hidden="true">·</span>
+          <span>Protected by Supabase Auth and PostgreSQL Row Level Security</span>
         </footer>
       </main>
     </div>

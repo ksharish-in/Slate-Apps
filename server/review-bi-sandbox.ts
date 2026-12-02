@@ -280,12 +280,78 @@ export function createInitialReviewBiSandbox(
       isDemo: true,
       createdAt: isoOffset(520),
     },
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      workspaceId,
+      missionId: missionCompId,
+      topicId: topicPricingId,
+      sourceId: sourceSecId,
+      findingType: 'competitor_move',
+      title: 'Vanguard Analytics launches automated AP discrepancy detector for mid-market ERPs',
+      summary:
+        'Demo preview record: Release note highlights NetSuite and QuickBooks invoice matching without deterministic approval gates or SOC 2 CC8.1 dual-review enforcement.',
+      competitorName: 'Vanguard Analytics',
+      sourceProvider: 'manual_verified',
+      sourceTitle: 'Enterprise FinOps Product Release Tracker (Demo)',
+      sourceUrl: 'https://example.org/releases/vanguard-ap-detector-2026',
+      sourceDomain: 'example.org',
+      publishedAt: isoOffset(680),
+      confidence: 0.87,
+      citations: [
+        {
+          title: 'Enterprise FinOps Product Release Tracker (Demo)',
+          url: 'https://example.org/releases/vanguard-ap-detector-2026',
+          domain: 'example.org',
+          provider: 'manual_verified',
+          publishedAt: isoOffset(680),
+        },
+      ],
+      isDemo: true,
+      createdAt: isoOffset(680),
+    },
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      workspaceId,
+      missionId: missionCompId,
+      topicId: topicPricingId,
+      sourceId: sourceSecId,
+      findingType: 'product_launch',
+      title: 'Meridian Cloud adds EU Frankfurt data residency for regulated enterprise tenants',
+      summary:
+        'Demo preview record: Regional deployment expansion targets European industrial procurement teams requiring strict data locality.',
+      competitorName: 'Meridian Cloud',
+      sourceProvider: 'manual_verified',
+      sourceTitle: 'Cloud Infrastructure Digest (Demo)',
+      sourceUrl: 'https://example.org/news/meridian-eu-residency-2026',
+      sourceDomain: 'example.org',
+      publishedAt: isoOffset(980),
+      confidence: 0.93,
+      citations: [
+        {
+          title: 'Cloud Infrastructure Digest (Demo)',
+          url: 'https://example.org/news/meridian-eu-residency-2026',
+          domain: 'example.org',
+          provider: 'manual_verified',
+          publishedAt: isoOffset(980),
+        },
+      ],
+      isDemo: true,
+      createdAt: isoOffset(980),
+    },
   ];
 
   const builtInitialScoutReport = buildGroundedScoutReport({
     title: 'Weekly Competitive & Governance Intelligence Brief (Demo)',
     mission: scoutMissions[0],
     findings: scoutFindings,
+  });
+
+  const builtRegScoutReport = buildGroundedScoutReport({
+    title: 'Q4 EU AI Act & Financial Controls Regulatory Brief (Demo)',
+    mission: scoutMissions[1],
+    findings: scoutFindings.filter((f) => f.missionId === missionRegId),
   });
 
   const scoutReports: ScoutReportRecord[] = [
@@ -303,6 +369,21 @@ export function createInitialReviewBiSandbox(
       generatedByProvider: 'verified_citations',
       isDemo: true,
       createdAt: isoOffset(120),
+    },
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      workspaceId,
+      missionId: missionRegId,
+      title: 'Q4 EU AI Act & Financial Controls Regulatory Brief (Demo)',
+      executiveSummary: builtRegScoutReport.executiveSummary,
+      keyTakeaways: builtRegScoutReport.keyTakeaways,
+      competitorMatrix: builtRegScoutReport.competitorMatrix,
+      citations: builtRegScoutReport.citations,
+      findingIds: builtRegScoutReport.findingIds,
+      generatedByProvider: 'verified_citations',
+      isDemo: true,
+      createdAt: isoOffset(380),
     },
   ];
 
@@ -408,6 +489,7 @@ export function createInitialReviewBiSandbox(
 
   const ev1Id = crypto.randomUUID();
   const ev2Id = crypto.randomUUID();
+  const ev3Id = crypto.randomUUID();
   const signalEvents: SignalEventRecord[] = [
     {
       id: ev1Id,
@@ -441,9 +523,26 @@ export function createInitialReviewBiSandbox(
       occurredAt: isoOffset(75),
       isDemo: true,
     },
+    {
+      id: ev3Id,
+      organizationId,
+      workspaceId,
+      sourceId: sigSourceErpId,
+      eventType: 'invoice.verified',
+      metricKey: 'invoice_variance_usd',
+      metricValue: 0,
+      previousValue: 0,
+      textValue: 'INV-2026-4119 vs PO-2026-904 (Clean Match)',
+      payload: { invoiceNumber: 'INV-2026-4119', poNumber: 'PO-2026-904' },
+      evaluatedRulesCount: 1,
+      triggeredAlertsCount: 0,
+      occurredAt: isoOffset(195),
+      isDemo: true,
+    },
   ];
 
   const alertRule1Id = crypto.randomUUID();
+  const alertRule2Id = crypto.randomUUID();
   const alertAiObsId = crypto.randomUUID();
   const signalAlerts: SignalAlertRecord[] = [
     {
@@ -474,6 +573,35 @@ export function createInitialReviewBiSandbox(
       isDemo: true,
       createdAt: isoOffset(35),
       updatedAt: isoOffset(35),
+    },
+    {
+      id: alertRule2Id,
+      organizationId,
+      workspaceId,
+      sourceId: sigSourceOpsId,
+      ruleId: ruleLatencyId,
+      eventId: ev2Id,
+      origin: 'rule_based',
+      priority: 'high',
+      status: 'acknowledged',
+      title: 'Approval Queue Age SLA (approval_wait_minutes >= 120)',
+      summary:
+        'Deterministic rule "Approval Queue Age SLA" triggered: approval_wait_minutes observed 148 (>= 120) on finance-approvals queue.',
+      ruleExpression: 'approval_wait_minutes >= 120',
+      observedValue: '148',
+      thresholdDisplay: '120',
+      assignedToUserId: null,
+      assignedToName: 'Marcus Chen',
+      escalatedTo: 'Operations Director',
+      escalationLevel: 0,
+      escalatedAt: null,
+      acknowledgedAt: isoOffset(52),
+      resolvedAt: null,
+      resolutionNote: null,
+      evidence: { queue: 'finance-approvals', previousWaitMinutes: 92 },
+      isDemo: true,
+      createdAt: isoOffset(75),
+      updatedAt: isoOffset(52),
     },
     {
       id: alertAiObsId,
@@ -533,6 +661,30 @@ export function createInitialReviewBiSandbox(
       actorName: 'Rule Engine',
       detail: 'Rule-based CRITICAL alert triggered: invoice_variance_usd = 2538 > 1500.',
       createdAt: isoOffset(35),
+    },
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      workspaceId,
+      alertId: alertRule2Id,
+      ruleId: ruleLatencyId,
+      eventId: ev2Id,
+      actionType: 'acknowledged',
+      actorName: 'Marcus Chen',
+      detail: 'Acknowledged approval queue SLA alert and coordinated Controller triage.',
+      createdAt: isoOffset(52),
+    },
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      workspaceId,
+      alertId: alertRule2Id,
+      ruleId: ruleLatencyId,
+      eventId: ev2Id,
+      actionType: 'rule_triggered',
+      actorName: 'Rule Engine',
+      detail: 'Rule-based HIGH alert triggered: approval_wait_minutes = 148 >= 120.',
+      createdAt: isoOffset(75),
     },
   ];
 
@@ -720,6 +872,22 @@ export function createInitialReviewBiSandbox(
       createdAt: isoOffset(2200),
       updatedAt: isoOffset(60),
     },
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      workspaceId,
+      name: 'Customer Growth & Gross Margin Review',
+      description: 'Account expansion velocity paired with blended gross margin efficiency.',
+      layout: [
+        { id: 'w-trend-margin', widgetType: 'trend_line', title: 'Blended Gross Margin (%)', kpiId: kpiMarginId, datasetId: dsRevId, span: 1 },
+        { id: 'w-trend-accts', widgetType: 'trend_line', title: 'Active Paying Accounts', kpiId: kpiAccountsId, datasetId: dsRevId, span: 1 },
+        { id: 'w-snap-mrr', widgetType: 'snapshot_table', title: 'Monthly MRR Ledger Audit', kpiId: kpiRevId, datasetId: dsRevId, span: 2 },
+      ],
+      isDefault: false,
+      isDemo: true,
+      createdAt: isoOffset(1600),
+      updatedAt: isoOffset(90),
+    },
   ];
 
   const initialTrends = pulseKpis.map((kpi) =>
@@ -731,6 +899,13 @@ export function createInitialReviewBiSandbox(
   );
   const initialReportData = buildPulseExecutiveReport({
     title: 'November 2026 SQL-Verified Executive Performance Report',
+    datasets: pulseDatasets,
+    kpis: pulseKpis,
+    trends: initialTrends,
+    snapshots: pulseSnapshots,
+  });
+  const boardReportData = buildPulseExecutiveReport({
+    title: 'Q4 Board Margin & Customer Expansion Digest',
     datasets: pulseDatasets,
     kpis: pulseKpis,
     trends: initialTrends,
@@ -750,6 +925,19 @@ export function createInitialReviewBiSandbox(
       calculationReferences: initialReportData.calculationReferences,
       isDemo: true,
       createdAt: isoOffset(45),
+    },
+    {
+      id: crypto.randomUUID(),
+      organizationId,
+      workspaceId,
+      dashboardId: pulseDashboards[1].id,
+      title: 'Q4 Board Margin & Customer Expansion Digest',
+      summary: boardReportData.summary,
+      metricsSnapshot: boardReportData.metricsSnapshot,
+      trendFindings: boardReportData.trendFindings,
+      calculationReferences: boardReportData.calculationReferences,
+      isDemo: true,
+      createdAt: isoOffset(420),
     },
   ];
 

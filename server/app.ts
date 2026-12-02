@@ -309,7 +309,7 @@ export function createApiApp(): Express {
         workspaces: [],
         activeWorkspace: null,
         permissions: [],
-        theme: 'system',
+        theme: 'light',
         platformAdmin: { isPlatformAdmin: false, role: null },
         reviewAccess: getReviewAccessStatus(false),
         demoAccessEnabled: isDemoAccessEnabled(),
@@ -1263,9 +1263,32 @@ export function createApiApp(): Express {
         const supabase = createSupabaseForExpress(req, res);
         const { user } = await requireAuthenticatedUser(supabase);
 
+        const { data: existingPrefs } = await supabase
+          .from('user_preferences')
+          .select('notification_settings')
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        const currentSettings =
+          existingPrefs?.notification_settings &&
+          typeof existingPrefs.notification_settings === 'object' &&
+          !Array.isArray(existingPrefs.notification_settings)
+            ? (existingPrefs.notification_settings as Record<string, unknown>)
+            : {};
+
         const { error } = await supabase
           .from('user_preferences')
-          .upsert({ user_id: user.id, theme: input.theme }, { onConflict: 'user_id' });
+          .upsert(
+            {
+              user_id: user.id,
+              theme: input.theme,
+              notification_settings: {
+                ...currentSettings,
+                theme_explicit: true,
+              },
+            },
+            { onConflict: 'user_id' },
+          );
 
         if (error) throw normalizeSupabaseError(error);
         res.status(200).json({ theme: input.theme });

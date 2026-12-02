@@ -4,7 +4,7 @@
 
 import React, { useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { AuthLayout } from '../../components/auth/AuthLayout';
+import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
 import { ClientApiError, slateApi } from '../../lib/api';
@@ -14,6 +14,7 @@ export function ForgotPasswordPage() {
   const { session } = useAuth();
   const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [emailInvalid, setEmailInvalid] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -21,9 +22,11 @@ export function ForgotPasswordPage() {
     e.preventDefault();
     setError(null);
     setSuccess(null);
+    setEmailInvalid(false);
 
-    if (!email.trim()) {
-      setError('Enter your account email address.');
+    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setEmailInvalid(true);
+      setError('Enter a valid account email address.');
       return;
     }
 
@@ -43,22 +46,20 @@ export function ForgotPasswordPage() {
   };
 
   return (
-    <AuthLayout
+    <FuturisticAuthShell
+      mode="password"
       title="Reset your password"
       subtitle="Enter your work email and we will send a secure link to choose a new password."
       footer={
         <AppLink
           href="/login"
-          className="font-medium text-slate-900 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-900"
+          className="font-medium text-slate-950 underline decoration-slate-300 underline-offset-4 hover:decoration-slate-950"
         >
           Back to sign in
         </AppLink>
       }
     >
-      <div className="space-y-5">
-        {error && <FeedbackBanner variant="error" message={error} />}
-        {success && <FeedbackBanner variant="success" message={success} />}
-
+      <div className="space-y-4">
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
             <label htmlFor="forgot-email" className="block text-sm font-medium text-slate-800">
@@ -69,23 +70,34 @@ export function ForgotPasswordPage() {
               type="email"
               autoComplete="email"
               required
+              aria-invalid={emailInvalid}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (emailInvalid) setEmailInvalid(false);
+              }}
               placeholder="name@company.com"
-              className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                emailInvalid
+                  ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
+                  : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
+              }`}
             />
           </div>
+
+          {error && <FeedbackBanner surface="light" variant="error" message={error} />}
+          {success && <FeedbackBanner surface="light" variant="success" message={success} />}
 
           <button
             type="submit"
             disabled={submitting || (session !== null && !session.configured)}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
           >
             {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             <span>Send reset link</span>
           </button>
         </form>
       </div>
-    </AuthLayout>
+    </FuturisticAuthShell>
   );
 }

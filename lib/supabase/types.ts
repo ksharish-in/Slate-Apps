@@ -2122,6 +2122,31 @@ export interface Database {
         };
         Relationships: [];
       };
+      demo_leads: {
+        Row: {
+          id: string;
+          full_name: string;
+          email: string;
+          source: string;
+          user_agent: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          full_name: string;
+          email: string;
+          source?: string;
+          user_agent?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          full_name?: string;
+          email?: string;
+          source?: string;
+          user_agent?: string | null;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {

@@ -18203,12 +18203,75 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
       ],
       isDemo: true,
       createdAt: isoOffset(520)
+    },
+    {
+      id: crypto7.randomUUID(),
+      organizationId,
+      workspaceId,
+      missionId: missionCompId,
+      topicId: topicPricingId,
+      sourceId: sourceSecId,
+      findingType: "competitor_move",
+      title: "Vanguard Analytics launches automated AP discrepancy detector for mid-market ERPs",
+      summary: "Demo preview record: Release note highlights NetSuite and QuickBooks invoice matching without deterministic approval gates or SOC 2 CC8.1 dual-review enforcement.",
+      competitorName: "Vanguard Analytics",
+      sourceProvider: "manual_verified",
+      sourceTitle: "Enterprise FinOps Product Release Tracker (Demo)",
+      sourceUrl: "https://example.org/releases/vanguard-ap-detector-2026",
+      sourceDomain: "example.org",
+      publishedAt: isoOffset(680),
+      confidence: 0.87,
+      citations: [
+        {
+          title: "Enterprise FinOps Product Release Tracker (Demo)",
+          url: "https://example.org/releases/vanguard-ap-detector-2026",
+          domain: "example.org",
+          provider: "manual_verified",
+          publishedAt: isoOffset(680)
+        }
+      ],
+      isDemo: true,
+      createdAt: isoOffset(680)
+    },
+    {
+      id: crypto7.randomUUID(),
+      organizationId,
+      workspaceId,
+      missionId: missionCompId,
+      topicId: topicPricingId,
+      sourceId: sourceSecId,
+      findingType: "product_launch",
+      title: "Meridian Cloud adds EU Frankfurt data residency for regulated enterprise tenants",
+      summary: "Demo preview record: Regional deployment expansion targets European industrial procurement teams requiring strict data locality.",
+      competitorName: "Meridian Cloud",
+      sourceProvider: "manual_verified",
+      sourceTitle: "Cloud Infrastructure Digest (Demo)",
+      sourceUrl: "https://example.org/news/meridian-eu-residency-2026",
+      sourceDomain: "example.org",
+      publishedAt: isoOffset(980),
+      confidence: 0.93,
+      citations: [
+        {
+          title: "Cloud Infrastructure Digest (Demo)",
+          url: "https://example.org/news/meridian-eu-residency-2026",
+          domain: "example.org",
+          provider: "manual_verified",
+          publishedAt: isoOffset(980)
+        }
+      ],
+      isDemo: true,
+      createdAt: isoOffset(980)
     }
   ];
   const builtInitialScoutReport = buildGroundedScoutReport({
     title: "Weekly Competitive & Governance Intelligence Brief (Demo)",
     mission: scoutMissions[0],
     findings: scoutFindings
+  });
+  const builtRegScoutReport = buildGroundedScoutReport({
+    title: "Q4 EU AI Act & Financial Controls Regulatory Brief (Demo)",
+    mission: scoutMissions[1],
+    findings: scoutFindings.filter((f) => f.missionId === missionRegId)
   });
   const scoutReports = [
     {
@@ -18225,6 +18288,21 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
       generatedByProvider: "verified_citations",
       isDemo: true,
       createdAt: isoOffset(120)
+    },
+    {
+      id: crypto7.randomUUID(),
+      organizationId,
+      workspaceId,
+      missionId: missionRegId,
+      title: "Q4 EU AI Act & Financial Controls Regulatory Brief (Demo)",
+      executiveSummary: builtRegScoutReport.executiveSummary,
+      keyTakeaways: builtRegScoutReport.keyTakeaways,
+      competitorMatrix: builtRegScoutReport.competitorMatrix,
+      citations: builtRegScoutReport.citations,
+      findingIds: builtRegScoutReport.findingIds,
+      generatedByProvider: "verified_citations",
+      isDemo: true,
+      createdAt: isoOffset(380)
     }
   ];
   const sigSourceErpId = crypto7.randomUUID();
@@ -18324,6 +18402,7 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
   ];
   const ev1Id = crypto7.randomUUID();
   const ev2Id = crypto7.randomUUID();
+  const ev3Id = crypto7.randomUUID();
   const signalEvents = [
     {
       id: ev1Id,
@@ -18356,9 +18435,26 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
       triggeredAlertsCount: 1,
       occurredAt: isoOffset(75),
       isDemo: true
+    },
+    {
+      id: ev3Id,
+      organizationId,
+      workspaceId,
+      sourceId: sigSourceErpId,
+      eventType: "invoice.verified",
+      metricKey: "invoice_variance_usd",
+      metricValue: 0,
+      previousValue: 0,
+      textValue: "INV-2026-4119 vs PO-2026-904 (Clean Match)",
+      payload: { invoiceNumber: "INV-2026-4119", poNumber: "PO-2026-904" },
+      evaluatedRulesCount: 1,
+      triggeredAlertsCount: 0,
+      occurredAt: isoOffset(195),
+      isDemo: true
     }
   ];
   const alertRule1Id = crypto7.randomUUID();
+  const alertRule2Id = crypto7.randomUUID();
   const alertAiObsId = crypto7.randomUUID();
   const signalAlerts = [
     {
@@ -18388,6 +18484,34 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
       isDemo: true,
       createdAt: isoOffset(35),
       updatedAt: isoOffset(35)
+    },
+    {
+      id: alertRule2Id,
+      organizationId,
+      workspaceId,
+      sourceId: sigSourceOpsId,
+      ruleId: ruleLatencyId,
+      eventId: ev2Id,
+      origin: "rule_based",
+      priority: "high",
+      status: "acknowledged",
+      title: "Approval Queue Age SLA (approval_wait_minutes >= 120)",
+      summary: 'Deterministic rule "Approval Queue Age SLA" triggered: approval_wait_minutes observed 148 (>= 120) on finance-approvals queue.',
+      ruleExpression: "approval_wait_minutes >= 120",
+      observedValue: "148",
+      thresholdDisplay: "120",
+      assignedToUserId: null,
+      assignedToName: "Marcus Chen",
+      escalatedTo: "Operations Director",
+      escalationLevel: 0,
+      escalatedAt: null,
+      acknowledgedAt: isoOffset(52),
+      resolvedAt: null,
+      resolutionNote: null,
+      evidence: { queue: "finance-approvals", previousWaitMinutes: 92 },
+      isDemo: true,
+      createdAt: isoOffset(75),
+      updatedAt: isoOffset(52)
     },
     {
       id: alertAiObsId,
@@ -18445,6 +18569,30 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
       actorName: "Rule Engine",
       detail: "Rule-based CRITICAL alert triggered: invoice_variance_usd = 2538 > 1500.",
       createdAt: isoOffset(35)
+    },
+    {
+      id: crypto7.randomUUID(),
+      organizationId,
+      workspaceId,
+      alertId: alertRule2Id,
+      ruleId: ruleLatencyId,
+      eventId: ev2Id,
+      actionType: "acknowledged",
+      actorName: "Marcus Chen",
+      detail: "Acknowledged approval queue SLA alert and coordinated Controller triage.",
+      createdAt: isoOffset(52)
+    },
+    {
+      id: crypto7.randomUUID(),
+      organizationId,
+      workspaceId,
+      alertId: alertRule2Id,
+      ruleId: ruleLatencyId,
+      eventId: ev2Id,
+      actionType: "rule_triggered",
+      actorName: "Rule Engine",
+      detail: "Rule-based HIGH alert triggered: approval_wait_minutes = 148 >= 120.",
+      createdAt: isoOffset(75)
     }
   ];
   const dsRevId = crypto7.randomUUID();
@@ -18618,6 +18766,22 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
       isDemo: true,
       createdAt: isoOffset(2200),
       updatedAt: isoOffset(60)
+    },
+    {
+      id: crypto7.randomUUID(),
+      organizationId,
+      workspaceId,
+      name: "Customer Growth & Gross Margin Review",
+      description: "Account expansion velocity paired with blended gross margin efficiency.",
+      layout: [
+        { id: "w-trend-margin", widgetType: "trend_line", title: "Blended Gross Margin (%)", kpiId: kpiMarginId, datasetId: dsRevId, span: 1 },
+        { id: "w-trend-accts", widgetType: "trend_line", title: "Active Paying Accounts", kpiId: kpiAccountsId, datasetId: dsRevId, span: 1 },
+        { id: "w-snap-mrr", widgetType: "snapshot_table", title: "Monthly MRR Ledger Audit", kpiId: kpiRevId, datasetId: dsRevId, span: 2 }
+      ],
+      isDefault: false,
+      isDemo: true,
+      createdAt: isoOffset(1600),
+      updatedAt: isoOffset(90)
     }
   ];
   const initialTrends = pulseKpis.map(
@@ -18629,6 +18793,13 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
   );
   const initialReportData = buildPulseExecutiveReport({
     title: "November 2026 SQL-Verified Executive Performance Report",
+    datasets: pulseDatasets,
+    kpis: pulseKpis,
+    trends: initialTrends,
+    snapshots: pulseSnapshots
+  });
+  const boardReportData = buildPulseExecutiveReport({
+    title: "Q4 Board Margin & Customer Expansion Digest",
     datasets: pulseDatasets,
     kpis: pulseKpis,
     trends: initialTrends,
@@ -18647,6 +18818,19 @@ function createInitialReviewBiSandbox(organizationId, workspaceId) {
       calculationReferences: initialReportData.calculationReferences,
       isDemo: true,
       createdAt: isoOffset(45)
+    },
+    {
+      id: crypto7.randomUUID(),
+      organizationId,
+      workspaceId,
+      dashboardId: pulseDashboards[1].id,
+      title: "Q4 Board Margin & Customer Expansion Digest",
+      summary: boardReportData.summary,
+      metricsSnapshot: boardReportData.metricsSnapshot,
+      trendFindings: boardReportData.trendFindings,
+      calculationReferences: boardReportData.calculationReferences,
+      isDemo: true,
+      createdAt: isoOffset(420)
     }
   ];
   return {
@@ -19793,7 +19977,51 @@ function createInitialReviewCommercialSandbox(params) {
     [params.secondaryOrgId, "active"]
   ]);
   const invoicesByOrg = /* @__PURE__ */ new Map([
-    [params.primaryOrgId, []],
+    [
+      params.primaryOrgId,
+      [
+        {
+          id: "00000000-0000-4000-8000-000000007401",
+          organizationId: params.primaryOrgId,
+          subscriptionId: primarySub.id,
+          invoiceNumber: "INV-2026-ENT02",
+          providerKey: "stripe",
+          providerInvoiceId: "in_demo_ent_2026_11",
+          status: "paid",
+          billingInterval: "monthly",
+          amountDueCents: enterprisePlan.monthlyPriceCents,
+          amountPaidCents: enterprisePlan.monthlyPriceCents,
+          currency: "usd",
+          periodStart: isoOffsetDays(-34),
+          periodEnd: isoOffsetDays(-4),
+          hostedInvoiceUrl: null,
+          failureReason: null,
+          issuedAt: isoOffsetDays(-34),
+          paidAt: isoOffsetDays(-34),
+          createdAt: isoOffsetDays(-34)
+        },
+        {
+          id: "00000000-0000-4000-8000-000000007402",
+          organizationId: params.primaryOrgId,
+          subscriptionId: primarySub.id,
+          invoiceNumber: "INV-2026-ENT01",
+          providerKey: "stripe",
+          providerInvoiceId: "in_demo_ent_2026_10",
+          status: "paid",
+          billingInterval: "monthly",
+          amountDueCents: growthPlan.monthlyPriceCents,
+          amountPaidCents: growthPlan.monthlyPriceCents,
+          currency: "usd",
+          periodStart: isoOffsetDays(-64),
+          periodEnd: isoOffsetDays(-34),
+          hostedInvoiceUrl: null,
+          failureReason: null,
+          issuedAt: isoOffsetDays(-64),
+          paidAt: isoOffsetDays(-64),
+          createdAt: isoOffsetDays(-64)
+        }
+      ]
+    ],
     [
       params.secondaryOrgId,
       [
@@ -19832,10 +20060,36 @@ function createInitialReviewCommercialSandbox(params) {
           actorId: params.reviewerUserId,
           actorLabel: params.reviewerName,
           eventType: "subscription.trial_started",
-          previousState: {},
+          previousState: { planKey: "growth" },
           newState: { planKey: "enterprise", status: "trialing", billingInterval: "annual" },
-          reason: "Initialized 14-day Enterprise evaluation trial.",
+          reason: "Initialized 14-day Enterprise evaluation trial with full governance suite.",
           createdAt: isoOffsetDays(-4)
+        },
+        {
+          id: crypto8.randomUUID(),
+          organizationId: params.primaryOrgId,
+          subscriptionId: primarySub.id,
+          actorType: "webhook",
+          actorId: "evt_demo_ent_paid_02",
+          actorLabel: "Webhook (stripe)",
+          eventType: "webhook.invoice.paid",
+          previousState: { invoiceStatus: "open" },
+          newState: { invoiceNumber: "INV-2026-ENT02", status: "paid", amountPaidCents: enterprisePlan.monthlyPriceCents },
+          reason: "Settled prior monthly Enterprise invoice via verified Stripe webhook.",
+          createdAt: isoOffsetDays(-34)
+        },
+        {
+          id: crypto8.randomUUID(),
+          organizationId: params.primaryOrgId,
+          subscriptionId: primarySub.id,
+          actorType: "webhook",
+          actorId: "evt_demo_ent_paid_01",
+          actorLabel: "Webhook (stripe)",
+          eventType: "webhook.invoice.paid",
+          previousState: { invoiceStatus: "open" },
+          newState: { invoiceNumber: "INV-2026-ENT01", status: "paid", amountPaidCents: growthPlan.monthlyPriceCents },
+          reason: "Settled October Growth tier billing cycle.",
+          createdAt: isoOffsetDays(-64)
         }
       ]
     ],
@@ -19860,6 +20114,7 @@ function createInitialReviewCommercialSandbox(params) {
   ]);
   const deptFinanceId = "00000000-0000-4000-8000-000000007201";
   const deptOpsId = "00000000-0000-4000-8000-000000007202";
+  const deptSecId = "00000000-0000-4000-8000-000000007203";
   const departmentsByOrg = /* @__PURE__ */ new Map([
     [
       params.primaryOrgId,
@@ -19883,6 +20138,16 @@ function createInitialReviewCommercialSandbox(params) {
           leadName: params.reviewerName,
           teamsCount: 1,
           createdAt: isoOffsetDays(-30)
+        },
+        {
+          id: deptSecId,
+          organizationId: params.primaryOrgId,
+          name: "Security & Governance",
+          code: "SEC",
+          description: "SOC 2 Type II compliance, RBAC policy stewardship, and AI agent auditability.",
+          leadName: "Marcus Chen",
+          teamsCount: 1,
+          createdAt: isoOffsetDays(-28)
         }
       ]
     ],
@@ -19915,6 +20180,18 @@ function createInitialReviewCommercialSandbox(params) {
           memberCount: 2,
           memberUserIds: [params.reviewerUserId, "00000000-0000-4000-8000-000000000103"],
           createdAt: isoOffsetDays(-20)
+        },
+        {
+          id: "00000000-0000-4000-8000-000000007303",
+          organizationId: params.primaryOrgId,
+          workspaceId: params.primaryWorkspaceId,
+          departmentId: deptSecId,
+          departmentName: "Security & Governance",
+          name: "AI Governance & Audit",
+          description: "Reviews agent tool allowlists, approval gate SLAs, and quarterly SOC 2 evidence.",
+          memberCount: 2,
+          memberUserIds: ["00000000-0000-4000-8000-000000000102", "00000000-0000-4000-8000-000000000103"],
+          createdAt: isoOffsetDays(-18)
         }
       ]
     ],
@@ -19961,6 +20238,32 @@ function createInitialReviewCommercialSandbox(params) {
           status: "connected",
           endpointHost: "ingest.slate-enterprise.internal",
           configSummary: { signatureVerification: "hmac-sha256" },
+          lastCheckedAt: now,
+          lastError: null,
+          updatedAt: now
+        },
+        {
+          id: crypto8.randomUUID(),
+          organizationId: params.primaryOrgId,
+          integrationKey: "slack_ops_alerts",
+          displayName: "Slack Executive & Ops Alerts",
+          category: "messaging",
+          status: "connected",
+          endpointHost: "hooks.slack.com",
+          configSummary: { channels: ["#finance-approvals", "#ops-signals"], minSeverity: "high" },
+          lastCheckedAt: now,
+          lastError: null,
+          updatedAt: now
+        },
+        {
+          id: crypto8.randomUUID(),
+          organizationId: params.primaryOrgId,
+          integrationKey: "netsuite_erp_sync",
+          displayName: "NetSuite ERP Ledger Sync",
+          category: "analytics",
+          status: "connected",
+          endpointHost: "erp.slate-enterprise.internal",
+          configSummary: { syncCadence: "hourly", reconciledModules: ["verify", "pulse"] },
           lastCheckedAt: now,
           lastError: null,
           updatedAt: now
@@ -21541,6 +21844,8 @@ function buildReviewSandbox(principal) {
   const poDocId = "00000000-0000-4000-8000-000000002002";
   const soc2DocId = "00000000-0000-4000-8000-000000002003";
   const boardMemoDocId = "00000000-0000-4000-8000-000000002004";
+  const cleanInvoiceDocId = "00000000-0000-4000-8000-000000002005";
+  const cleanPoDocId = "00000000-0000-4000-8000-000000002006";
   const invoiceText = [
     "INVOICE",
     "Vendor: Apex Industrial Supply LLC",
@@ -21573,6 +21878,37 @@ function buildReviewSandbox(principal) {
     "Tax: $952.00",
     "Total: $12,852.00"
   ].join("\n");
+  const cleanInvoiceText = [
+    "INVOICE",
+    "Vendor: Meridian Cloud Hardware Inc.",
+    "Invoice Number: INV-2026-4119",
+    "Purchase Order: PO-2026-904",
+    "Date: 2026-11-22",
+    "Currency: USD",
+    "",
+    "Line Items:",
+    "1. Rackmount Telemetry Gateway | Qty: 4 | Unit Price: 1200.00 | Total: 4800.00",
+    "2. Annual Redundant Support SLA | Qty: 1 | Unit Price: 1400.00 | Total: 1400.00",
+    "",
+    "Subtotal: $6,200.00",
+    "Tax: $496.00",
+    "Total: $6,696.00"
+  ].join("\n");
+  const cleanPoText = [
+    "PURCHASE ORDER",
+    "Vendor: Meridian Cloud Hardware Inc.",
+    "PO Number: PO-2026-904",
+    "Date: 2026-11-15",
+    "Currency: USD",
+    "",
+    "Line Items:",
+    "1. Rackmount Telemetry Gateway | Qty: 4 | Unit Price: 1200.00 | Total: 4800.00",
+    "2. Annual Redundant Support SLA | Qty: 1 | Unit Price: 1400.00 | Total: 1400.00",
+    "",
+    "Subtotal: $6,200.00",
+    "Tax: $496.00",
+    "Total: $6,696.00"
+  ].join("\n");
   const soc2Text = [
     "SLATE ENTERPRISE \u2014 SOC 2 TYPE II CONTROLS MATRIX (FY2026)",
     "Control CC6.1: Logical access to multi-tenant records requires server-verified authentication and row-level isolation.",
@@ -21595,7 +21931,7 @@ function buildReviewSandbox(principal) {
       slug: "finance-procurement",
       description: "Vendor invoices, purchase orders, and AP reconciliation packets.",
       isDefault: true,
-      documentCount: 2,
+      documentCount: 4,
       createdAt: nowIso(-2e4),
       updatedAt: nowIso(-120)
     },
@@ -21759,6 +22095,38 @@ function buildReviewSandbox(principal) {
       ],
       entities: ["North America Operations", "Slate Flow"],
       offsetMin: -1440
+    }),
+    seedVaultDoc({
+      id: cleanInvoiceDocId,
+      spaceId: spaceFinanceId,
+      title: "Vendor Invoice INV-2026-4119 \u2014 Meridian Cloud Hardware",
+      fileName: "INV-2026-4119-meridian-hardware.txt",
+      text: cleanInvoiceText,
+      docType: "Vendor Invoice",
+      overview: "Clean-matched invoice INV-2026-4119 from Meridian Cloud Hardware Inc. totaling $6,696.00 against PO-2026-904.",
+      keyPoints: [
+        "Billed 4x Rackmount Telemetry Gateways ($4,800.00)",
+        "Billed 1x Annual Redundant Support SLA ($1,400.00)",
+        "Exact match to PO-2026-904 across quantity, unit price, and tax"
+      ],
+      entities: ["Meridian Cloud Hardware Inc.", "INV-2026-4119", "PO-2026-904"],
+      offsetMin: -540
+    }),
+    seedVaultDoc({
+      id: cleanPoDocId,
+      spaceId: spaceFinanceId,
+      title: "Purchase Order PO-2026-904 \u2014 Meridian Cloud Hardware",
+      fileName: "PO-2026-904-meridian-hardware.txt",
+      text: cleanPoText,
+      docType: "Purchase Order",
+      overview: "Approved Purchase Order PO-2026-904 for Meridian Cloud Hardware Inc. totaling $6,696.00.",
+      keyPoints: [
+        "Authorized 4x Rackmount Telemetry Gateways ($4,800.00)",
+        "Authorized 1x Annual Redundant Support SLA ($1,400.00)",
+        "Subtotal $6,200.00 + $496.00 tax = $6,696.00 total"
+      ],
+      entities: ["Meridian Cloud Hardware Inc.", "PO-2026-904"],
+      offsetMin: -720
     })
   ];
   const verifyTemplateId = "00000000-0000-4000-8000-000000003001";
@@ -21824,6 +22192,52 @@ function buildReviewSandbox(principal) {
     createdAt: nowIso(-95),
     updatedAt: nowIso(-94)
   };
+  const cleanSourceExtracted = extractStructuredFinancialDocDeterministic({
+    text: cleanInvoiceText,
+    documentRole: "invoice",
+    documentId: cleanInvoiceDocId,
+    documentTitle: vaultDocuments[4].title
+  });
+  const cleanTargetExtracted = extractStructuredFinancialDocDeterministic({
+    text: cleanPoText,
+    documentRole: "purchase_order",
+    documentId: cleanPoDocId,
+    documentTitle: vaultDocuments[5].title
+  });
+  const cleanOutcome = compareInvoiceAgainstPurchaseOrder(
+    cleanSourceExtracted,
+    cleanTargetExtracted,
+    DEFAULT_INVOICE_VS_PO_RULES
+  );
+  const cleanVerifyJobId = "00000000-0000-4000-8000-000000003102";
+  const cleanVerifyJob = {
+    id: cleanVerifyJobId,
+    organizationId: ORG_PRIMARY_ID,
+    workspaceId: WS_OPS_ID,
+    templateId: verifyTemplateId,
+    templateKey: DEFAULT_INVOICE_VS_PO_TEMPLATE_KEY,
+    title: "INV-2026-4119 vs. PO-2026-904 (Meridian Cloud Hardware)",
+    status: "approved",
+    sourceDocumentId: cleanInvoiceDocId,
+    targetDocumentId: cleanPoDocId,
+    sourceDocumentTitle: vaultDocuments[4].title,
+    targetDocumentTitle: vaultDocuments[5].title,
+    sourceExtracted: cleanSourceExtracted,
+    targetExtracted: cleanTargetExtracted,
+    overallResult: cleanOutcome.overallResult,
+    requiresHumanReview: false,
+    reviewReason: null,
+    aiModelId: DEFAULT_CHAT_MODEL_ID,
+    aiConfidenceSummary: cleanOutcome.aiConfidenceSummary,
+    findingCounts: cleanOutcome.findingCounts,
+    reviewedBy: principal.userId,
+    reviewedAt: nowIso(-420),
+    reviewNotes: "All line items, tax, and totals reconciled cleanly within zero-tolerance policy.",
+    errorMessage: null,
+    createdBy: principal.userId,
+    createdAt: nowIso(-460),
+    updatedAt: nowIso(-420)
+  };
   const verifyFindings = /* @__PURE__ */ new Map();
   verifyFindings.set(
     initialVerifyJobId,
@@ -21837,6 +22251,20 @@ function buildReviewSandbox(principal) {
       decisionNote: null,
       createdAt: nowIso(-94),
       updatedAt: nowIso(-94)
+    }))
+  );
+  verifyFindings.set(
+    cleanVerifyJobId,
+    cleanOutcome.findings.map((draft) => ({
+      ...draft,
+      id: crypto9.randomUUID(),
+      jobId: cleanVerifyJobId,
+      status: "accepted",
+      decidedBy: principal.userId,
+      decidedAt: nowIso(-420),
+      decisionNote: "Verified clean match",
+      createdAt: nowIso(-459),
+      updatedAt: nowIso(-420)
     }))
   );
   const verifyAuditLogs = [
@@ -21861,6 +22289,17 @@ function buildReviewSandbox(principal) {
       summary: `Deterministic comparison completed: ${initialOutcome.overallResult} (${initialOutcome.findingCounts.openForReview} findings awaiting human review).`,
       details: { findingCounts: initialOutcome.findingCounts },
       createdAt: nowIso(-94)
+    },
+    {
+      id: crypto9.randomUUID(),
+      jobId: cleanVerifyJobId,
+      findingId: null,
+      actorUserId: principal.userId,
+      actorName: "Elena Vance",
+      eventType: "job_approved",
+      summary: "Approved clean-matched verification job INV-2026-4119 vs. PO-2026-904 ($6,696.00).",
+      details: { overallResult: cleanOutcome.overallResult },
+      createdAt: nowIso(-420)
     }
   ];
   const agents = INITIAL_SLATE_AGENTS.map((spec, idx) => ({
@@ -21887,7 +22326,11 @@ function buildReviewSandbox(principal) {
     updatedAt: nowIso(-300)
   }));
   const sampleRunId = "00000000-0000-4000-8000-000000004101";
+  const sampleRun2Id = "00000000-0000-4000-8000-000000004102";
+  const sampleRun3Id = "00000000-0000-4000-8000-000000004103";
   const financeAgent = agents.find((a) => a.key === "finance_agent") ?? agents[0];
+  const monitoringAgent = agents.find((a) => a.key === "monitoring_agent") ?? agents[0];
+  const reportingAgent = agents.find((a) => a.key === "reporting_agent") ?? agents[0];
   const agentRuns = [
     {
       id: sampleRunId,
@@ -21933,6 +22376,86 @@ function buildReviewSandbox(principal) {
       startedAt: nowIso(-88),
       completedAt: nowIso(-87),
       createdAt: nowIso(-88)
+    },
+    {
+      id: sampleRun2Id,
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      agentId: monitoringAgent.id,
+      agentKey: monitoringAgent.key,
+      agentName: monitoringAgent.name,
+      triggeredByUserId: principal.userId,
+      triggeredByName: "Elena Vance",
+      flowRunId: null,
+      goal: "Correlate active Signal alerts with approval queue latency and recommend triage.",
+      status: "completed",
+      provider: "gemini",
+      modelId: monitoringAgent.modelConfig.modelId,
+      inputTokens: 860,
+      outputTokens: 245,
+      totalTokens: 1105,
+      estimatedCostUsd: 5e-4,
+      latencyMs: 740,
+      stepsUsed: 2,
+      toolCallsUsed: 1,
+      output: {
+        summary: "Two active threshold alerts share a common root cause: high-value AP invoice variance disputes increased Finance Controller queue dwell time from 92m to 148m.",
+        findings: [
+          "CRITICAL rule alert on invoice_variance_usd ($2,538 > $1,500) remains unassigned for final sign-off.",
+          "Approval wait time breached 120-minute SLA threshold; acknowledged by Marcus Chen."
+        ],
+        recommendedActions: [
+          {
+            toolName: "create_workspace_task",
+            title: "Assign secondary AP Controller reviewer during month-end close",
+            summary: "Prevents SLA breaches on >$10k approval gates.",
+            requiresApproval: false,
+            status: "executed"
+          }
+        ],
+        citations: ["Slate Signal \u2014 Invoice-to-PO Variance Threshold", "Slate Signal \u2014 Approval Queue Age SLA"]
+      },
+      errorCode: null,
+      errorMessage: null,
+      startedAt: nowIso(-55),
+      completedAt: nowIso(-54),
+      createdAt: nowIso(-55)
+    },
+    {
+      id: sampleRun3Id,
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      agentId: reportingAgent.id,
+      agentKey: reportingAgent.key,
+      agentName: reportingAgent.name,
+      triggeredByUserId: principal.userId,
+      triggeredByName: principal.fullName,
+      flowRunId: null,
+      goal: "Compile November SQL-verified MRR, gross margin, and SOC 2 readiness digest.",
+      status: "completed",
+      provider: "gemini",
+      modelId: reportingAgent.modelConfig.modelId,
+      inputTokens: 1340,
+      outputTokens: 390,
+      totalTokens: 1730,
+      estimatedCostUsd: 9e-4,
+      latencyMs: 1020,
+      stepsUsed: 3,
+      toolCallsUsed: 2,
+      output: {
+        summary: "November MRR reached $456,000 (+7.0% MoM) with 79.3% blended gross margin across 133 active accounts. AP verification pass rate stands at 97.9%.",
+        findings: [
+          "Enterprise segment grew to $304,000 MRR across 50 accounts (+8.2% MoM).",
+          "All 6 Vault knowledge documents are indexed and cited across Verify and Ask Slate."
+        ],
+        recommendedActions: [],
+        citations: [vaultDocuments[3].title, "Slate Pulse \u2014 Monthly SaaS Revenue & Margin Ledger"]
+      },
+      errorCode: null,
+      errorMessage: null,
+      startedAt: nowIso(-150),
+      completedAt: nowIso(-149),
+      createdAt: nowIso(-150)
     }
   ];
   const agentToolCalls = [
@@ -21948,6 +22471,32 @@ function buildReviewSandbox(principal) {
       errorMessage: null,
       durationMs: 42,
       createdAt: nowIso(-88)
+    },
+    {
+      id: crypto9.randomUUID(),
+      agentRunId: sampleRun2Id,
+      agentId: monitoringAgent.id,
+      toolName: "list_priority_alerts",
+      authorizationStatus: "authorized",
+      executionStatus: "completed",
+      arguments: { status: "open", limit: 10 },
+      result: { openCount: 2, criticalCount: 1 },
+      errorMessage: null,
+      durationMs: 36,
+      createdAt: nowIso(-55)
+    },
+    {
+      id: crypto9.randomUUID(),
+      agentRunId: sampleRun3Id,
+      agentId: reportingAgent.id,
+      toolName: "read_workspace_metrics",
+      authorizationStatus: "authorized",
+      executionStatus: "completed",
+      arguments: { period: "2026-11" },
+      result: { mrrUsd: 456e3, grossMarginPct: 79.27, activeAccounts: 133 },
+      errorMessage: null,
+      durationMs: 51,
+      createdAt: nowIso(-150)
     }
   ];
   const flowStorage = new InMemoryFlowStorageAdapter();
@@ -22037,6 +22586,34 @@ function buildReviewSandbox(principal) {
     publish: true,
     publishedBy: principal.userId
   });
+  const signalTriageTemplate = getFlowTemplateByKey("signal_alert_triage_flow");
+  if (signalTriageTemplate) {
+    createFlowWorkflowInMemory(flowStorage, {
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      name: signalTriageTemplate.name,
+      description: signalTriageTemplate.description,
+      category: signalTriageTemplate.category,
+      templateKey: signalTriageTemplate.key,
+      graph: signalTriageTemplate.graph,
+      publish: true,
+      publishedBy: principal.userId
+    });
+  }
+  const briefingTemplate = getFlowTemplateByKey("weekly_executive_briefing_flow");
+  if (briefingTemplate) {
+    createFlowWorkflowInMemory(flowStorage, {
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      name: briefingTemplate.name,
+      description: briefingTemplate.description,
+      category: briefingTemplate.category,
+      templateKey: briefingTemplate.key,
+      graph: briefingTemplate.graph,
+      publish: false,
+      publishedBy: principal.userId
+    });
+  }
   const reviewFlowAuth = {
     organizationId: ORG_PRIMARY_ID,
     workspaceId: WS_OPS_ID,
@@ -22062,6 +22639,7 @@ function buildReviewSandbox(principal) {
     await flowWorker.drainRun(enqueued.run.id, reviewFlowAuth);
   })();
   const convId = "00000000-0000-4000-8000-000000005001";
+  const conv2Id = "00000000-0000-4000-8000-000000005002";
   const conversations = [
     {
       id: convId,
@@ -22074,6 +22652,18 @@ function buildReviewSandbox(principal) {
       last_message_at: nowIso(-58),
       created_at: nowIso(-60),
       updated_at: nowIso(-58)
+    },
+    {
+      id: conv2Id,
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      user_id: principal.userId,
+      title: "Executive Revenue Trajectory & Competitive Briefing",
+      model_id: DEFAULT_CHAT_MODEL_ID,
+      status: "active",
+      last_message_at: nowIso(-185),
+      created_at: nowIso(-190),
+      updated_at: nowIso(-185)
     }
   ];
   const sampleStructured = {
@@ -22102,11 +22692,33 @@ function buildReviewSandbox(principal) {
       "Summarize Q4 operational KPIs across workspaces"
     ],
     proposedActions: [],
-    dataLimitations: ["Screen Review sandbox data \u2014 connect Supabase for live workspace queries."]
+    dataLimitations: ["Interactive Demo sandbox data \u2014 connect Supabase for live workspace queries."]
+  };
+  const sampleStructured2 = {
+    summary: "November MRR reached $456,000 (+7.0% MoM) with 79.3% blended gross margin while AP reconciliation cycle time fell 64%.",
+    answer: "Synthesized from Slate Pulse SQL KPIs, Slate Vault memos, and Slate Scout briefings:\n\n1. **SQL-Verified Revenue**: Monthly Recurring Revenue climbed from $328,000 in June to **$456,000 in November 2026** across 133 active accounts.\n2. **Margin Efficiency**: Blended Gross Margin reached **79.3%**, beating the 78.0% target.\n3. **Competitive Watch**: Northstar Ops introduced an 8% volume tier above 100 seats, while EU AI Act guidance reinforces our deterministic human approval gates as a key differentiator.",
+    confidence: "high",
+    citations: [
+      {
+        sourceId: boardMemoDocId,
+        title: vaultDocuments[3].title,
+        module: "vault",
+        excerpt: "Automated document verification reduced accounts payable reconciliation cycle time by 64%.",
+        isDemo: true
+      }
+    ],
+    followUpSuggestions: [
+      "Break down Enterprise vs. Mid-Market MRR growth in Slate Pulse",
+      "Review Slate Scout competitor matrix for Q1 planning"
+    ],
+    proposedActions: [],
+    dataLimitations: ["Interactive Demo sandbox data \u2014 connect Supabase for live workspace queries."]
   };
   const messagesByConversation = /* @__PURE__ */ new Map();
   const assistantMsgId = crypto9.randomUUID();
+  const assistantMsg2Id = crypto9.randomUUID();
   const sampleExecId = crypto9.randomUUID();
+  const sampleExec2Id = crypto9.randomUUID();
   messagesByConversation.set(convId, [
     {
       id: crypto9.randomUUID(),
@@ -22146,6 +22758,45 @@ function buildReviewSandbox(principal) {
       created_at: nowIso(-59)
     }
   ]);
+  messagesByConversation.set(conv2Id, [
+    {
+      id: crypto9.randomUUID(),
+      conversation_id: conv2Id,
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      user_id: principal.userId,
+      role: "user",
+      content: "Give me an executive summary of our Q4 revenue performance and top competitor shifts.",
+      attachments_json: [],
+      structured_response_json: null,
+      citations_json: [],
+      provider: "gemini",
+      model_id: DEFAULT_CHAT_MODEL_ID,
+      token_usage_json: null,
+      created_at: nowIso(-190)
+    },
+    {
+      id: assistantMsg2Id,
+      conversation_id: conv2Id,
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      user_id: principal.userId,
+      role: "assistant",
+      content: sampleStructured2.answer,
+      attachments_json: [],
+      structured_response_json: sampleStructured2,
+      citations_json: sampleStructured2.citations,
+      provider: "gemini",
+      model_id: DEFAULT_CHAT_MODEL_ID,
+      token_usage_json: {
+        inputTokens: 1180,
+        outputTokens: 210,
+        totalTokens: 1390,
+        estimatedCostUsd: 15e-4
+      },
+      created_at: nowIso(-185)
+    }
+  ]);
   const aiActions = [
     {
       id: crypto9.randomUUID(),
@@ -22178,6 +22829,38 @@ function buildReviewSandbox(principal) {
       errorMessage: null,
       createdAt: nowIso(-58),
       updatedAt: nowIso(-58)
+    },
+    {
+      id: crypto9.randomUUID(),
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      conversationId: conv2Id,
+      messageId: assistantMsg2Id,
+      executionId: sampleExec2Id,
+      proposedByUserId: principal.userId,
+      toolName: "create_workspace_task",
+      title: "Share November SQL-Verified Pulse Report with Q4 Board Committee",
+      summary: "Logs a board distribution task with verified MRR and gross margin references.",
+      arguments: {
+        title: "Distribute November Pulse Report to Board Committee",
+        module: "pulse",
+        priority: "medium"
+      },
+      sensitivity: "standard",
+      requiresApproval: true,
+      requiredPermission: "org.read",
+      state: "completed",
+      approvedBy: principal.userId,
+      approvedAt: nowIso(-180),
+      rejectedBy: null,
+      rejectedAt: null,
+      rejectionReason: null,
+      executedBy: principal.userId,
+      executedAt: nowIso(-179),
+      executionResult: { taskCreated: true, status: "open" },
+      errorMessage: null,
+      createdAt: nowIso(-184),
+      updatedAt: nowIso(-179)
     }
   ];
   const aiExecutions = [
@@ -22202,6 +22885,28 @@ function buildReviewSandbox(principal) {
       errorMessage: null,
       createdAt: nowIso(-59),
       completedAt: nowIso(-59)
+    },
+    {
+      id: sampleExec2Id,
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      conversationId: conv2Id,
+      messageId: assistantMsg2Id,
+      userId: principal.userId,
+      provider: "gemini",
+      modelId: DEFAULT_CHAT_MODEL_ID,
+      promptTemplateId: "ask_slate_grounded_v1",
+      status: "completed",
+      latencyMs: 960,
+      inputTokens: 1180,
+      outputTokens: 210,
+      totalTokens: 1390,
+      estimatedCostUsd: 15e-4,
+      safetyFlags: [],
+      errorCode: null,
+      errorMessage: null,
+      createdAt: nowIso(-185),
+      completedAt: nowIso(-185)
     }
   ];
   const briefing = {
@@ -22254,7 +22959,7 @@ function buildReviewSandbox(principal) {
       workspace_id: WS_OPS_ID,
       metric_key: "vault_indexed",
       label: "Indexed Vault Docs",
-      value_display: "4",
+      value_display: "6",
       delta_label: "100% indexed",
       delta_direction: "neutral",
       period_label: "Current workspace",
@@ -22494,6 +23199,21 @@ function buildReviewSandbox(principal) {
       is_demo: true,
       created_at: nowIso(-420),
       updated_at: nowIso(-420)
+    },
+    {
+      id: crypto9.randomUUID(),
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      title: "Evaluate Northstar Ops 8% enterprise volume discount tier before Q1 renewals",
+      module: "scout",
+      priority: "medium",
+      status: "open",
+      due_date: new Date(Date.now() + 864e5 * 7).toISOString().slice(0, 10),
+      assignee_name: "Marcus Chen",
+      created_by: principal.userId,
+      is_demo: true,
+      created_at: nowIso(-260),
+      updated_at: nowIso(-260)
     }
   ];
   const notifications = [
@@ -22513,11 +23233,22 @@ function buildReviewSandbox(principal) {
       organization_id: ORG_PRIMARY_ID,
       user_id: principal.userId,
       title: "Vault Indexing Complete",
-      body: "All 4 review documents are indexed and searchable across Vault, Verify, and Ask Slate.",
+      body: "All 6 enterprise demo documents are indexed and searchable across Vault, Verify, and Ask Slate.",
       module: "vault",
       read_at: null,
       is_demo: true,
       created_at: nowIso(-175)
+    },
+    {
+      id: crypto9.randomUUID(),
+      organization_id: ORG_PRIMARY_ID,
+      user_id: principal.userId,
+      title: "Clean AP Match Approved: INV-2026-4119",
+      body: "Elena Vance approved Meridian Cloud Hardware invoice ($6,696.00) with zero discrepancies.",
+      module: "verify",
+      read_at: nowIso(-410),
+      is_demo: true,
+      created_at: nowIso(-420)
     }
   ];
   return {
@@ -22552,7 +23283,7 @@ function buildReviewSandbox(principal) {
     vaultChunks,
     vaultFullText,
     verifyTemplates,
-    verifyJobs: [initialVerifyJob],
+    verifyJobs: [initialVerifyJob, cleanVerifyJob],
     verifyFindings,
     verifyAuditLogs,
     flowStorage,

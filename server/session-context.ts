@@ -152,7 +152,7 @@ export async function buildSessionBootstrap(
       workspaces: [],
       activeWorkspace: null,
       permissions: [],
-      theme: 'system',
+      theme: 'light',
       platformAdmin: { isPlatformAdmin: false, role: null },
     };
   }
@@ -162,7 +162,7 @@ export async function buildSessionBootstrap(
   const [{ data: prefs }, { data: membershipRows, error: memError }, platformAdminCtx] = await Promise.all([
     supabase
       .from('user_preferences')
-      .select('active_organization_id, active_workspace_id, theme')
+      .select('active_organization_id, active_workspace_id, theme, notification_settings')
       .eq('user_id', user.id)
       .maybeSingle(),
     supabase
@@ -223,13 +223,25 @@ export async function buildSessionBootstrap(
     })
     .filter((item): item is SessionOrganizationSummary => item !== null);
 
+  const resolveUserTheme = (): ThemePreference => {
+    const raw = prefs?.theme as ThemePreference | undefined;
+    if (raw === 'dark' || raw === 'light') return raw;
+    if (raw === 'system') {
+      const settings = prefs?.notification_settings as Record<string, unknown> | null | undefined;
+      return settings?.theme_explicit === true ? 'system' : 'light';
+    }
+    return 'light';
+  };
+
+  const resolvedPreference = resolveUserTheme();
+
   if (organizations.length === 0) {
     return {
       authenticated: true,
       configured: true,
       googleOAuthEnabled,
       needsOnboarding: true,
-      theme: (prefs?.theme as ThemePreference | undefined) ?? 'system',
+      theme: resolvedPreference,
       user: {
         id: user.id,
         email: user.email ?? profile?.email ?? '',
@@ -292,7 +304,7 @@ export async function buildSessionBootstrap(
     workspaces,
     activeWorkspace,
     permissions,
-    theme: (prefs?.theme as ThemePreference | undefined) ?? 'system',
+    theme: resolvedPreference,
     platformAdmin,
   };
 }

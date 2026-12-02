@@ -63,7 +63,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           configured: prev?.configured ?? true,
           googleOAuthEnabled: prev?.googleOAuthEnabled ?? false,
           needsOnboarding: false,
-          theme: prev?.theme ?? 'system',
+          theme: prev?.theme ?? 'light',
           user: null,
           organizations: [],
           activeOrganization: null,

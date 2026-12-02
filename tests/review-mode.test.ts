@@ -198,4 +198,41 @@ describe('Screen Review Access & Interactive Sandbox Security', () => {
 
     expect(lastStatus).toBe(429);
   });
+
+  it('requires valid name and email on /api/demo/login and launches personalized demo dashboard without email verification', async () => {
+    const missingBody = await requestJson(baseUrl, 'POST', '/api/demo/login', {
+      body: {},
+    });
+    expect(missingBody.status).toBe(400);
+
+    const invalidEmail = await requestJson(baseUrl, 'POST', '/api/demo/login', {
+      body: { fullName: 'Jordan Patel', email: 'not-an-email' },
+    });
+    expect(invalidEmail.status).toBe(400);
+
+    const validDemo = await requestJson(baseUrl, 'POST', '/api/demo/login', {
+      body: { fullName: 'Jordan Patel', email: 'Jordan.Patel@Example.org' },
+    });
+    expect(validDemo.status).toBe(200);
+    const token = validDemo.body.token as string;
+    expect(typeof token).toBe('string');
+
+    const session = validDemo.body.session as {
+      authenticated: boolean;
+      isDemoSession: boolean;
+      user: { fullName: string; email: string; emailVerified: boolean };
+      platformAdmin: { isPlatformAdmin: boolean; role: string | null };
+    };
+    expect(session.authenticated).toBe(true);
+    expect(session.isDemoSession).toBe(true);
+    expect(session.user.fullName).toBe('Jordan Patel');
+    expect(session.user.email).toBe('jordan.patel@example.org');
+    expect(session.user.emailVerified).toBe(true);
+    expect(session.platformAdmin.isPlatformAdmin).toBe(false);
+
+    const vaultRes = await requestJson(baseUrl, 'GET', '/api/vault/documents', { token });
+    expect(vaultRes.status).toBe(200);
+    expect((vaultRes.body.documents as unknown[]).length).toBeGreaterThanOrEqual(6);
+  });
 });
+

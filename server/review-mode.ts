@@ -52,8 +52,11 @@ import {
   type FlowActionRunner,
   type FlowWorkerAuthContext,
 } from '../lib/flow/worker';
-import { getSupabaseConfigStatus } from '../lib/supabase/env';
-import type { Json, TableRow, ThemePreference } from '../lib/supabase/types';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { isMigrationPendingError } from '../lib/bi/usage';
+import { createAdminSupabaseClient } from '../lib/supabase/admin';
+import { getPublicSupabaseEnv, getSupabaseConfigStatus } from '../lib/supabase/env';
+import type { Database, Json, TableRow, ThemePreference } from '../lib/supabase/types';
 import { chunkDocumentSections, estimateTokenCount } from '../lib/vault/chunker';
 import type {
   VaultDocumentRecord,
@@ -640,6 +643,8 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
   const poDocId = '00000000-0000-4000-8000-000000002002';
   const soc2DocId = '00000000-0000-4000-8000-000000002003';
   const boardMemoDocId = '00000000-0000-4000-8000-000000002004';
+  const cleanInvoiceDocId = '00000000-0000-4000-8000-000000002005';
+  const cleanPoDocId = '00000000-0000-4000-8000-000000002006';
 
   const invoiceText = [
     'INVOICE',
@@ -675,6 +680,39 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
     'Total: $12,852.00',
   ].join('\n');
 
+  const cleanInvoiceText = [
+    'INVOICE',
+    'Vendor: Meridian Cloud Hardware Inc.',
+    'Invoice Number: INV-2026-4119',
+    'Purchase Order: PO-2026-904',
+    'Date: 2026-11-22',
+    'Currency: USD',
+    '',
+    'Line Items:',
+    '1. Rackmount Telemetry Gateway | Qty: 4 | Unit Price: 1200.00 | Total: 4800.00',
+    '2. Annual Redundant Support SLA | Qty: 1 | Unit Price: 1400.00 | Total: 1400.00',
+    '',
+    'Subtotal: $6,200.00',
+    'Tax: $496.00',
+    'Total: $6,696.00',
+  ].join('\n');
+
+  const cleanPoText = [
+    'PURCHASE ORDER',
+    'Vendor: Meridian Cloud Hardware Inc.',
+    'PO Number: PO-2026-904',
+    'Date: 2026-11-15',
+    'Currency: USD',
+    '',
+    'Line Items:',
+    '1. Rackmount Telemetry Gateway | Qty: 4 | Unit Price: 1200.00 | Total: 4800.00',
+    '2. Annual Redundant Support SLA | Qty: 1 | Unit Price: 1400.00 | Total: 1400.00',
+    '',
+    'Subtotal: $6,200.00',
+    'Tax: $496.00',
+    'Total: $6,696.00',
+  ].join('\n');
+
   const soc2Text = [
     'SLATE ENTERPRISE — SOC 2 TYPE II CONTROLS MATRIX (FY2026)',
     'Control CC6.1: Logical access to multi-tenant records requires server-verified authentication and row-level isolation.',
@@ -699,7 +737,7 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       slug: 'finance-procurement',
       description: 'Vendor invoices, purchase orders, and AP reconciliation packets.',
       isDefault: true,
-      documentCount: 2,
+      documentCount: 4,
       createdAt: nowIso(-20000),
       updatedAt: nowIso(-120),
     },
@@ -884,6 +922,40 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       entities: ['North America Operations', 'Slate Flow'],
       offsetMin: -1440,
     }),
+    seedVaultDoc({
+      id: cleanInvoiceDocId,
+      spaceId: spaceFinanceId,
+      title: 'Vendor Invoice INV-2026-4119 — Meridian Cloud Hardware',
+      fileName: 'INV-2026-4119-meridian-hardware.txt',
+      text: cleanInvoiceText,
+      docType: 'Vendor Invoice',
+      overview:
+        'Clean-matched invoice INV-2026-4119 from Meridian Cloud Hardware Inc. totaling $6,696.00 against PO-2026-904.',
+      keyPoints: [
+        'Billed 4x Rackmount Telemetry Gateways ($4,800.00)',
+        'Billed 1x Annual Redundant Support SLA ($1,400.00)',
+        'Exact match to PO-2026-904 across quantity, unit price, and tax',
+      ],
+      entities: ['Meridian Cloud Hardware Inc.', 'INV-2026-4119', 'PO-2026-904'],
+      offsetMin: -540,
+    }),
+    seedVaultDoc({
+      id: cleanPoDocId,
+      spaceId: spaceFinanceId,
+      title: 'Purchase Order PO-2026-904 — Meridian Cloud Hardware',
+      fileName: 'PO-2026-904-meridian-hardware.txt',
+      text: cleanPoText,
+      docType: 'Purchase Order',
+      overview:
+        'Approved Purchase Order PO-2026-904 for Meridian Cloud Hardware Inc. totaling $6,696.00.',
+      keyPoints: [
+        'Authorized 4x Rackmount Telemetry Gateways ($4,800.00)',
+        'Authorized 1x Annual Redundant Support SLA ($1,400.00)',
+        'Subtotal $6,200.00 + $496.00 tax = $6,696.00 total',
+      ],
+      entities: ['Meridian Cloud Hardware Inc.', 'PO-2026-904'],
+      offsetMin: -720,
+    }),
   ];
 
   // --- Slate Verify Seed (REAL deterministic extractor + comparator!) ---
@@ -954,6 +1026,53 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
     updatedAt: nowIso(-94),
   };
 
+  const cleanSourceExtracted = extractStructuredFinancialDocDeterministic({
+    text: cleanInvoiceText,
+    documentRole: 'invoice',
+    documentId: cleanInvoiceDocId,
+    documentTitle: vaultDocuments[4].title,
+  });
+  const cleanTargetExtracted = extractStructuredFinancialDocDeterministic({
+    text: cleanPoText,
+    documentRole: 'purchase_order',
+    documentId: cleanPoDocId,
+    documentTitle: vaultDocuments[5].title,
+  });
+  const cleanOutcome = compareInvoiceAgainstPurchaseOrder(
+    cleanSourceExtracted,
+    cleanTargetExtracted,
+    DEFAULT_INVOICE_VS_PO_RULES,
+  );
+  const cleanVerifyJobId = '00000000-0000-4000-8000-000000003102';
+  const cleanVerifyJob: VerificationJobRecord = {
+    id: cleanVerifyJobId,
+    organizationId: ORG_PRIMARY_ID,
+    workspaceId: WS_OPS_ID,
+    templateId: verifyTemplateId,
+    templateKey: DEFAULT_INVOICE_VS_PO_TEMPLATE_KEY,
+    title: 'INV-2026-4119 vs. PO-2026-904 (Meridian Cloud Hardware)',
+    status: 'approved',
+    sourceDocumentId: cleanInvoiceDocId,
+    targetDocumentId: cleanPoDocId,
+    sourceDocumentTitle: vaultDocuments[4].title,
+    targetDocumentTitle: vaultDocuments[5].title,
+    sourceExtracted: cleanSourceExtracted,
+    targetExtracted: cleanTargetExtracted,
+    overallResult: cleanOutcome.overallResult,
+    requiresHumanReview: false,
+    reviewReason: null,
+    aiModelId: DEFAULT_CHAT_MODEL_ID,
+    aiConfidenceSummary: cleanOutcome.aiConfidenceSummary,
+    findingCounts: cleanOutcome.findingCounts,
+    reviewedBy: principal.userId,
+    reviewedAt: nowIso(-420),
+    reviewNotes: 'All line items, tax, and totals reconciled cleanly within zero-tolerance policy.',
+    errorMessage: null,
+    createdBy: principal.userId,
+    createdAt: nowIso(-460),
+    updatedAt: nowIso(-420),
+  };
+
   const verifyFindings = new Map<string, VerificationFindingRecord[]>();
   verifyFindings.set(
     initialVerifyJobId,
@@ -967,6 +1086,20 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       decisionNote: null,
       createdAt: nowIso(-94),
       updatedAt: nowIso(-94),
+    })),
+  );
+  verifyFindings.set(
+    cleanVerifyJobId,
+    cleanOutcome.findings.map((draft) => ({
+      ...draft,
+      id: crypto.randomUUID(),
+      jobId: cleanVerifyJobId,
+      status: 'accepted',
+      decidedBy: principal.userId,
+      decidedAt: nowIso(-420),
+      decisionNote: 'Verified clean match',
+      createdAt: nowIso(-459),
+      updatedAt: nowIso(-420),
     })),
   );
 
@@ -992,6 +1125,17 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       summary: `Deterministic comparison completed: ${initialOutcome.overallResult} (${initialOutcome.findingCounts.openForReview} findings awaiting human review).`,
       details: { findingCounts: initialOutcome.findingCounts },
       createdAt: nowIso(-94),
+    },
+    {
+      id: crypto.randomUUID(),
+      jobId: cleanVerifyJobId,
+      findingId: null,
+      actorUserId: principal.userId,
+      actorName: 'Elena Vance',
+      eventType: 'job_approved',
+      summary: 'Approved clean-matched verification job INV-2026-4119 vs. PO-2026-904 ($6,696.00).',
+      details: { overallResult: cleanOutcome.overallResult },
+      createdAt: nowIso(-420),
     },
   ];
 
@@ -1023,7 +1167,11 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
   }));
 
   const sampleRunId = '00000000-0000-4000-8000-000000004101';
+  const sampleRun2Id = '00000000-0000-4000-8000-000000004102';
+  const sampleRun3Id = '00000000-0000-4000-8000-000000004103';
   const financeAgent = agents.find((a) => a.key === 'finance_agent') ?? agents[0];
+  const monitoringAgent = agents.find((a) => a.key === 'monitoring_agent') ?? agents[0];
+  const reportingAgent = agents.find((a) => a.key === 'reporting_agent') ?? agents[0];
   const agentRuns: AgentRunRecord[] = [
     {
       id: sampleRunId,
@@ -1071,6 +1219,88 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       completedAt: nowIso(-87),
       createdAt: nowIso(-88),
     },
+    {
+      id: sampleRun2Id,
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      agentId: monitoringAgent.id,
+      agentKey: monitoringAgent.key,
+      agentName: monitoringAgent.name,
+      triggeredByUserId: principal.userId,
+      triggeredByName: 'Elena Vance',
+      flowRunId: null,
+      goal: 'Correlate active Signal alerts with approval queue latency and recommend triage.',
+      status: 'completed',
+      provider: 'gemini',
+      modelId: monitoringAgent.modelConfig.modelId,
+      inputTokens: 860,
+      outputTokens: 245,
+      totalTokens: 1105,
+      estimatedCostUsd: 0.0005,
+      latencyMs: 740,
+      stepsUsed: 2,
+      toolCallsUsed: 1,
+      output: {
+        summary:
+          'Two active threshold alerts share a common root cause: high-value AP invoice variance disputes increased Finance Controller queue dwell time from 92m to 148m.',
+        findings: [
+          'CRITICAL rule alert on invoice_variance_usd ($2,538 > $1,500) remains unassigned for final sign-off.',
+          'Approval wait time breached 120-minute SLA threshold; acknowledged by Marcus Chen.',
+        ],
+        recommendedActions: [
+          {
+            toolName: 'create_workspace_task',
+            title: 'Assign secondary AP Controller reviewer during month-end close',
+            summary: 'Prevents SLA breaches on >$10k approval gates.',
+            requiresApproval: false,
+            status: 'executed',
+          },
+        ],
+        citations: ['Slate Signal — Invoice-to-PO Variance Threshold', 'Slate Signal — Approval Queue Age SLA'],
+      },
+      errorCode: null,
+      errorMessage: null,
+      startedAt: nowIso(-55),
+      completedAt: nowIso(-54),
+      createdAt: nowIso(-55),
+    },
+    {
+      id: sampleRun3Id,
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      agentId: reportingAgent.id,
+      agentKey: reportingAgent.key,
+      agentName: reportingAgent.name,
+      triggeredByUserId: principal.userId,
+      triggeredByName: principal.fullName,
+      flowRunId: null,
+      goal: 'Compile November SQL-verified MRR, gross margin, and SOC 2 readiness digest.',
+      status: 'completed',
+      provider: 'gemini',
+      modelId: reportingAgent.modelConfig.modelId,
+      inputTokens: 1340,
+      outputTokens: 390,
+      totalTokens: 1730,
+      estimatedCostUsd: 0.0009,
+      latencyMs: 1020,
+      stepsUsed: 3,
+      toolCallsUsed: 2,
+      output: {
+        summary:
+          'November MRR reached $456,000 (+7.0% MoM) with 79.3% blended gross margin across 133 active accounts. AP verification pass rate stands at 97.9%.',
+        findings: [
+          'Enterprise segment grew to $304,000 MRR across 50 accounts (+8.2% MoM).',
+          'All 6 Vault knowledge documents are indexed and cited across Verify and Ask Slate.',
+        ],
+        recommendedActions: [],
+        citations: [vaultDocuments[3].title, 'Slate Pulse — Monthly SaaS Revenue & Margin Ledger'],
+      },
+      errorCode: null,
+      errorMessage: null,
+      startedAt: nowIso(-150),
+      completedAt: nowIso(-149),
+      createdAt: nowIso(-150),
+    },
   ];
 
   const agentToolCalls: AgentToolCallRecord[] = [
@@ -1086,6 +1316,32 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       errorMessage: null,
       durationMs: 42,
       createdAt: nowIso(-88),
+    },
+    {
+      id: crypto.randomUUID(),
+      agentRunId: sampleRun2Id,
+      agentId: monitoringAgent.id,
+      toolName: 'list_priority_alerts',
+      authorizationStatus: 'authorized',
+      executionStatus: 'completed',
+      arguments: { status: 'open', limit: 10 },
+      result: { openCount: 2, criticalCount: 1 },
+      errorMessage: null,
+      durationMs: 36,
+      createdAt: nowIso(-55),
+    },
+    {
+      id: crypto.randomUUID(),
+      agentRunId: sampleRun3Id,
+      agentId: reportingAgent.id,
+      toolName: 'read_workspace_metrics',
+      authorizationStatus: 'authorized',
+      executionStatus: 'completed',
+      arguments: { period: '2026-11' },
+      result: { mrrUsd: 456000, grossMarginPct: 79.27, activeAccounts: 133 },
+      errorMessage: null,
+      durationMs: 51,
+      createdAt: nowIso(-150),
     },
   ];
 
@@ -1188,6 +1444,36 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
     publishedBy: principal.userId,
   });
 
+  const signalTriageTemplate = getFlowTemplateByKey('signal_alert_triage_flow');
+  if (signalTriageTemplate) {
+    createFlowWorkflowInMemory(flowStorage, {
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      name: signalTriageTemplate.name,
+      description: signalTriageTemplate.description,
+      category: signalTriageTemplate.category,
+      templateKey: signalTriageTemplate.key,
+      graph: signalTriageTemplate.graph,
+      publish: true,
+      publishedBy: principal.userId,
+    });
+  }
+
+  const briefingTemplate = getFlowTemplateByKey('weekly_executive_briefing_flow');
+  if (briefingTemplate) {
+    createFlowWorkflowInMemory(flowStorage, {
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      name: briefingTemplate.name,
+      description: briefingTemplate.description,
+      category: briefingTemplate.category,
+      templateKey: briefingTemplate.key,
+      graph: briefingTemplate.graph,
+      publish: false,
+      publishedBy: principal.userId,
+    });
+  }
+
   const reviewFlowAuth: FlowWorkerAuthContext = {
     organizationId: ORG_PRIMARY_ID,
     workspaceId: WS_OPS_ID,
@@ -1217,6 +1503,7 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
 
   // --- Ask Slate Seed ---
   const convId = '00000000-0000-4000-8000-000000005001';
+  const conv2Id = '00000000-0000-4000-8000-000000005002';
   const conversations: TableRow<'ai_conversations'>[] = [
     {
       id: convId,
@@ -1229,6 +1516,18 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       last_message_at: nowIso(-58),
       created_at: nowIso(-60),
       updated_at: nowIso(-58),
+    },
+    {
+      id: conv2Id,
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      user_id: principal.userId,
+      title: 'Executive Revenue Trajectory & Competitive Briefing',
+      model_id: DEFAULT_CHAT_MODEL_ID,
+      status: 'active',
+      last_message_at: nowIso(-185),
+      created_at: nowIso(-190),
+      updated_at: nowIso(-185),
     },
   ];
 
@@ -1261,12 +1560,37 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       'Summarize Q4 operational KPIs across workspaces',
     ],
     proposedActions: [],
-    dataLimitations: ['Screen Review sandbox data — connect Supabase for live workspace queries.'],
+    dataLimitations: ['Interactive Demo sandbox data — connect Supabase for live workspace queries.'],
+  };
+
+  const sampleStructured2: StructuredAiResponse = {
+    summary:
+      'November MRR reached $456,000 (+7.0% MoM) with 79.3% blended gross margin while AP reconciliation cycle time fell 64%.',
+    answer:
+      'Synthesized from Slate Pulse SQL KPIs, Slate Vault memos, and Slate Scout briefings:\n\n1. **SQL-Verified Revenue**: Monthly Recurring Revenue climbed from $328,000 in June to **$456,000 in November 2026** across 133 active accounts.\n2. **Margin Efficiency**: Blended Gross Margin reached **79.3%**, beating the 78.0% target.\n3. **Competitive Watch**: Northstar Ops introduced an 8% volume tier above 100 seats, while EU AI Act guidance reinforces our deterministic human approval gates as a key differentiator.',
+    confidence: 'high',
+    citations: [
+      {
+        sourceId: boardMemoDocId,
+        title: vaultDocuments[3].title,
+        module: 'vault',
+        excerpt: 'Automated document verification reduced accounts payable reconciliation cycle time by 64%.',
+        isDemo: true,
+      },
+    ],
+    followUpSuggestions: [
+      'Break down Enterprise vs. Mid-Market MRR growth in Slate Pulse',
+      'Review Slate Scout competitor matrix for Q1 planning',
+    ],
+    proposedActions: [],
+    dataLimitations: ['Interactive Demo sandbox data — connect Supabase for live workspace queries.'],
   };
 
   const messagesByConversation = new Map<string, TableRow<'ai_messages'>[]>();
   const assistantMsgId = crypto.randomUUID();
+  const assistantMsg2Id = crypto.randomUUID();
   const sampleExecId = crypto.randomUUID();
+  const sampleExec2Id = crypto.randomUUID();
 
   messagesByConversation.set(convId, [
     {
@@ -1308,6 +1632,46 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
     },
   ]);
 
+  messagesByConversation.set(conv2Id, [
+    {
+      id: crypto.randomUUID(),
+      conversation_id: conv2Id,
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      user_id: principal.userId,
+      role: 'user',
+      content: 'Give me an executive summary of our Q4 revenue performance and top competitor shifts.',
+      attachments_json: [] as Json,
+      structured_response_json: null,
+      citations_json: [] as Json,
+      provider: 'gemini',
+      model_id: DEFAULT_CHAT_MODEL_ID,
+      token_usage_json: null,
+      created_at: nowIso(-190),
+    },
+    {
+      id: assistantMsg2Id,
+      conversation_id: conv2Id,
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      user_id: principal.userId,
+      role: 'assistant',
+      content: sampleStructured2.answer,
+      attachments_json: [] as Json,
+      structured_response_json: sampleStructured2 as unknown as Json,
+      citations_json: sampleStructured2.citations as unknown as Json,
+      provider: 'gemini',
+      model_id: DEFAULT_CHAT_MODEL_ID,
+      token_usage_json: {
+        inputTokens: 1180,
+        outputTokens: 210,
+        totalTokens: 1390,
+        estimatedCostUsd: 0.0015,
+      } as Json,
+      created_at: nowIso(-185),
+    },
+  ]);
+
   const aiActions: ActionProposalRecord[] = [
     {
       id: crypto.randomUUID(),
@@ -1342,6 +1706,38 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       createdAt: nowIso(-58),
       updatedAt: nowIso(-58),
     },
+    {
+      id: crypto.randomUUID(),
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      conversationId: conv2Id,
+      messageId: assistantMsg2Id,
+      executionId: sampleExec2Id,
+      proposedByUserId: principal.userId,
+      toolName: 'create_workspace_task',
+      title: 'Share November SQL-Verified Pulse Report with Q4 Board Committee',
+      summary: 'Logs a board distribution task with verified MRR and gross margin references.',
+      arguments: {
+        title: 'Distribute November Pulse Report to Board Committee',
+        module: 'pulse',
+        priority: 'medium',
+      },
+      sensitivity: 'standard',
+      requiresApproval: true,
+      requiredPermission: 'org.read',
+      state: 'completed',
+      approvedBy: principal.userId,
+      approvedAt: nowIso(-180),
+      rejectedBy: null,
+      rejectedAt: null,
+      rejectionReason: null,
+      executedBy: principal.userId,
+      executedAt: nowIso(-179),
+      executionResult: { taskCreated: true, status: 'open' },
+      errorMessage: null,
+      createdAt: nowIso(-184),
+      updatedAt: nowIso(-179),
+    },
   ];
 
   const aiExecutions: AiExecutionRecord[] = [
@@ -1366,6 +1762,28 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       errorMessage: null,
       createdAt: nowIso(-59),
       completedAt: nowIso(-59),
+    },
+    {
+      id: sampleExec2Id,
+      organizationId: ORG_PRIMARY_ID,
+      workspaceId: WS_OPS_ID,
+      conversationId: conv2Id,
+      messageId: assistantMsg2Id,
+      userId: principal.userId,
+      provider: 'gemini',
+      modelId: DEFAULT_CHAT_MODEL_ID,
+      promptTemplateId: 'ask_slate_grounded_v1',
+      status: 'completed',
+      latencyMs: 960,
+      inputTokens: 1180,
+      outputTokens: 210,
+      totalTokens: 1390,
+      estimatedCostUsd: 0.0015,
+      safetyFlags: [],
+      errorCode: null,
+      errorMessage: null,
+      createdAt: nowIso(-185),
+      completedAt: nowIso(-185),
     },
   ];
 
@@ -1422,7 +1840,7 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       workspace_id: WS_OPS_ID,
       metric_key: 'vault_indexed',
       label: 'Indexed Vault Docs',
-      value_display: '4',
+      value_display: '6',
       delta_label: '100% indexed',
       delta_direction: 'neutral',
       period_label: 'Current workspace',
@@ -1672,6 +2090,21 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       created_at: nowIso(-420),
       updated_at: nowIso(-420),
     },
+    {
+      id: crypto.randomUUID(),
+      organization_id: ORG_PRIMARY_ID,
+      workspace_id: WS_OPS_ID,
+      title: 'Evaluate Northstar Ops 8% enterprise volume discount tier before Q1 renewals',
+      module: 'scout',
+      priority: 'medium',
+      status: 'open',
+      due_date: new Date(Date.now() + 86_400_000 * 7).toISOString().slice(0, 10),
+      assignee_name: 'Marcus Chen',
+      created_by: principal.userId,
+      is_demo: true,
+      created_at: nowIso(-260),
+      updated_at: nowIso(-260),
+    },
   ];
 
   const notifications: TableRow<'user_notifications'>[] = [
@@ -1691,18 +2124,29 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
       organization_id: ORG_PRIMARY_ID,
       user_id: principal.userId,
       title: 'Vault Indexing Complete',
-      body: 'All 4 review documents are indexed and searchable across Vault, Verify, and Ask Slate.',
+      body: 'All 6 enterprise demo documents are indexed and searchable across Vault, Verify, and Ask Slate.',
       module: 'vault',
       read_at: null,
       is_demo: true,
       created_at: nowIso(-175),
+    },
+    {
+      id: crypto.randomUUID(),
+      organization_id: ORG_PRIMARY_ID,
+      user_id: principal.userId,
+      title: 'Clean AP Match Approved: INV-2026-4119',
+      body: 'Elena Vance approved Meridian Cloud Hardware invoice ($6,696.00) with zero discrepancies.',
+      module: 'verify',
+      read_at: nowIso(-410),
+      is_demo: true,
+      created_at: nowIso(-420),
     },
   ];
 
   return {
     activeOrganizationId: ORG_PRIMARY_ID,
     activeWorkspaceId: WS_OPS_ID,
-    theme: 'system',
+    theme: 'light',
     organizations,
     workspaces,
     members,
@@ -1731,7 +2175,7 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
     vaultChunks,
     vaultFullText,
     verifyTemplates,
-    verifyJobs: [initialVerifyJob],
+    verifyJobs: [initialVerifyJob, cleanVerifyJob],
     verifyFindings,
     verifyAuditLogs,
     flowStorage,
@@ -2040,8 +2484,103 @@ export function registerReviewModeRoutes(app: Express): void {
     });
   });
 
-  // 2c. Isolated Interactive Demo Sign-In Route (synthetic sandbox only; never touches real Supabase data)
-  app.post('/api/demo/login', (req: Request, res: Response) => {
+  // 2c. Isolated Interactive Demo Sign-In Route (validates name/email, stores lead in Supabase demo_leads, launches synthetic sandbox)
+  const demoLoginSchema = z.object({
+    fullName: z
+      .string()
+      .trim()
+      .min(2, 'Enter your full name (at least 2 characters).')
+      .max(120, 'Name must be 120 characters or fewer.'),
+    email: z
+      .string()
+      .trim()
+      .email('Enter a valid email address.')
+      .max(200, 'Email address is too long.')
+      .transform((value) => value.toLowerCase()),
+    source: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .optional()
+      .default('interactive_demo'),
+  });
+
+  async function persistDemoLeadToSupabase(params: {
+    fullName: string;
+    email: string;
+    source: string;
+    userAgent: string | null;
+  }): Promise<{ stored: boolean; target: 'demo_leads' | 'platform_admin_audit_logs' | null }> {
+    const config = getSupabaseConfigStatus();
+    if (!config.publicReady) {
+      return { stored: false, target: null };
+    }
+
+    const row = {
+      full_name: params.fullName,
+      email: params.email,
+      source: params.source,
+      user_agent: params.userAgent,
+    };
+
+    try {
+      if (config.adminReady) {
+        const admin = createAdminSupabaseClient();
+        const { error } = await admin.from('demo_leads').insert(row);
+        if (!error) {
+          return { stored: true, target: 'demo_leads' };
+        }
+
+        // If the dedicated demo_leads migration has not been executed in Supabase yet,
+        // fall back cleanly to the existing RLS-protected platform_admin_audit_logs table
+        // so the visitor's name & email are still stored in Supabase with zero errors.
+        if (isMigrationPendingError(error)) {
+          const untypedAdmin = admin as unknown as SupabaseClient;
+          const { error: fallbackError } = await untypedAdmin
+            .from('platform_admin_audit_logs')
+            .insert({
+              admin_user_id: null,
+              admin_email: params.email,
+              action: 'demo.visitor_entered',
+              target_type: 'demo_lead',
+              target_id: params.email,
+              summary: `Interactive demo visitor: ${params.fullName} (${params.email})`,
+              metadata_json: {
+                full_name: params.fullName,
+                email: params.email,
+                source: params.source,
+                user_agent: params.userAgent,
+              },
+            });
+          if (!fallbackError) {
+            return { stored: true, target: 'platform_admin_audit_logs' };
+          }
+          return { stored: false, target: null };
+        }
+
+        return { stored: false, target: null };
+      }
+
+      const publicEnv = getPublicSupabaseEnv();
+      const anonClient = createClient<Database>(publicEnv.url, publicEnv.publishableKey, {
+        auth: {
+          autoRefreshToken: false,
+          persistSession: false,
+          detectSessionInUrl: false,
+        },
+      });
+      const { error } = await anonClient.from('demo_leads').insert(row);
+      if (!error) {
+        return { stored: true, target: 'demo_leads' };
+      }
+      return { stored: false, target: null };
+    } catch {
+      return { stored: false, target: null };
+    }
+  }
+
+  app.post('/api/demo/login', async (req: Request, res: Response) => {
     if (!isDemoAccessEnabled()) {
       res.status(404).json({
         error: { code: 'NOT_FOUND', message: 'Interactive demo access is disabled on this server.' },
@@ -2059,10 +2598,34 @@ export function registerReviewModeRoutes(app: Express): void {
       return;
     }
 
+    const parsed = demoLoginSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Enter your full name and a valid email address.',
+        },
+      });
+      return;
+    }
+
+    const rawUserAgent = req.headers['user-agent'];
+    const userAgent =
+      typeof rawUserAgent === 'string' && rawUserAgent.trim().length > 0
+        ? rawUserAgent.trim().slice(0, 512)
+        : null;
+
+    const leadResult = await persistDemoLeadToSupabase({
+      fullName: parsed.data.fullName,
+      email: parsed.data.email,
+      source: parsed.data.source,
+      userAgent,
+    });
+
     const principal: VerifiedReviewPrincipal = {
       userId: REVIEW_USER_ID,
-      email: 'demo@slateai.demo',
-      fullName: 'Slate Demo User',
+      email: parsed.data.email,
+      fullName: parsed.data.fullName,
       tokenId: crypto.randomUUID(),
       scope: 'demo',
     };
@@ -2074,6 +2637,7 @@ export function registerReviewModeRoutes(app: Express): void {
       expiresAt: issued.expiresAt,
       ttlSeconds: issued.ttlSeconds,
       session,
+      leadSaved: leadResult.stored,
     });
   });
 
