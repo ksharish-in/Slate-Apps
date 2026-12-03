@@ -837,16 +837,37 @@ export function createApiApp(): Express {
             effectiveFullName ?? bootstrap.user?.fullName,
             resolvedEmail,
           );
-          const { error: provisionErr } = await authedClient.rpc('create_organization_with_owner', {
+          const defaultSlug = slugifyName(defaultOrgName);
+          let { error: provisionErr } = await authedClient.rpc('create_organization_with_owner', {
             p_name: defaultOrgName,
-            p_slug: slugifyName(defaultOrgName),
+            p_slug: defaultSlug,
             p_account_type: 'business',
             p_workspace_name: 'General',
           });
+          if (provisionErr && provisionErr.code === 'PGRST202') {
+            // Fallback for databases that have migration 0004 (2-arg RPC) without migration 0005
+            const fallbackRes = await (
+              authedClient.rpc as unknown as (
+                fn: string,
+                args: Record<string, unknown>,
+              ) => Promise<{ error: { code?: string; message?: string } | null }>
+            )('create_organization_with_owner', {
+              p_name: defaultOrgName,
+              p_slug: defaultSlug,
+            });
+            provisionErr = fallbackRes.error as typeof provisionErr;
+          }
           if (!provisionErr) {
             bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
+          } else {
+            console.error(
+              `[slate-auth] Auto-provision owner org skipped (${provisionErr.code ?? 'error'}): ${provisionErr.message}`,
+            );
           }
-        } catch {
+        } catch (provEx) {
+          console.error(
+            `[slate-auth] Auto-provision owner org exception: ${provEx instanceof Error ? provEx.message : String(provEx)}`,
+          );
           // Non-fatal fallback: user remains authenticated and can complete /onboarding
         }
       }
@@ -1088,7 +1109,27 @@ export function createApiApp(): Express {
       try {
         const input = parseBody(onboardingSchema, req.body);
         const supabase = createSupabaseForExpress(req, res);
-        await requireAuthenticatedUser(supabase);
+        const { user } = await requireAuthenticatedUser(supabase);
+
+        // Ensure profile exists before RPC inserts FK-linked organization_members row
+        if (getSupabaseConfigStatus().adminReady) {
+          try {
+            const adminClient = createAdminSupabaseClient();
+            await adminClient.from('profiles').upsert(
+              {
+                id: user.id,
+                email: (user.email ?? `${user.id}@slateai.local`).toLowerCase(),
+                full_name:
+                  typeof user.user_metadata?.full_name === 'string'
+                    ? user.user_metadata.full_name.trim()
+                    : null,
+              },
+              { onConflict: 'id', ignoreDuplicates: true },
+            );
+          } catch {
+            // Non-fatal: proceed to RPC
+          }
+        }
 
         const candidateSlug =
           input.slug && input.slug.length >= 3
@@ -1102,12 +1143,26 @@ export function createApiApp(): Express {
               ? 'Personal Workspace'
               : 'General';
 
-        const { data, error } = await supabase.rpc('create_organization_with_owner', {
+        let { data, error } = await supabase.rpc('create_organization_with_owner', {
           p_name: input.organizationName,
           p_slug: candidateSlug,
           p_account_type: input.accountType,
           p_workspace_name: workspaceName,
         });
+
+        if (error && error.code === 'PGRST202') {
+          const fallbackRes = await (
+            supabase.rpc as unknown as (
+              fn: string,
+              args: Record<string, unknown>,
+            ) => Promise<{ data: typeof data; error: typeof error }>
+          )('create_organization_with_owner', {
+            p_name: input.organizationName,
+            p_slug: candidateSlug,
+          });
+          data = fallbackRes.data;
+          error = fallbackRes.error;
+        }
 
         if (error || !data?.[0]) {
           throw normalizeSupabaseError(error ?? new Error('Failed to create organization'));

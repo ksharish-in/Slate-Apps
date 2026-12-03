@@ -11,7 +11,11 @@ import {
 } from '@supabase/ssr';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getPublicSupabaseEnv, getSupabaseConfigStatus } from '../lib/supabase/env';
-import { SupabaseFoundationError, toSafeErrorPayload } from '../lib/supabase/errors';
+import {
+  SupabaseFoundationError,
+  redactSensitiveText,
+  toSafeErrorPayload,
+} from '../lib/supabase/errors';
 import type { Database } from '../lib/supabase/types';
 
 const UUID_REGEX =
@@ -109,7 +113,7 @@ export function createSupabaseForExpress(
   const bearerJwt = extractSupabaseBearerToken(req);
 
   const client = createServerClient<Database>(url, publishableKey, {
-    ...(bearerJwt && !hasSupabaseAuthCookie
+    ...(bearerJwt
       ? {
           global: {
             headers: {
@@ -304,5 +308,11 @@ export function requireSupabaseConfigured(
 
 export function sendApiError(res: Response, err: unknown): void {
   const { status, body } = toSafeErrorPayload(err);
+  if (status === 403 || status >= 500) {
+    const internalMessage = err instanceof Error ? err.message : String(err);
+    console.error(
+      `[slate-api] HTTP ${status} (${body.error.code}): ${redactSensitiveText(internalMessage)}`,
+    );
+  }
   res.status(status).json(body);
 }

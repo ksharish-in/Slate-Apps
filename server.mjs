@@ -107,6 +107,15 @@ function normalizeSupabaseError(err) {
   const pgCode = pgErr.code ?? "";
   const rawMessage = typeof pgErr.message === "string" ? pgErr.message : String(err);
   if (pgCode === "42501" || pgErr.status === 403) {
+    if (/permission denied for (schema|table|relation|function|sequence|view)/i.test(rawMessage)) {
+      return new SupabaseFoundationError({
+        code: "DATABASE_ERROR",
+        statusCode: 500,
+        message: rawMessage,
+        publicMessage: "Your account verified, but Supabase database grants for authenticated users are incomplete. Run migration 20261202001600_fix_authenticated_grants_and_rls.sql in your Supabase SQL Editor and try again.",
+        cause: err
+      });
+    }
     return new SupabaseFoundationError({
       code: "FORBIDDEN",
       message: rawMessage,
@@ -732,7 +741,7 @@ function createSupabaseForExpress(req, res) {
   );
   const bearerJwt = extractSupabaseBearerToken(req);
   const client = createServerClient(url, publishableKey, {
-    ...bearerJwt && !hasSupabaseAuthCookie ? {
+    ...bearerJwt ? {
       global: {
         headers: {
           Authorization: `Bearer ${bearerJwt}`
@@ -880,6 +889,12 @@ function requireSupabaseConfigured(_req, res, next) {
 }
 function sendApiError(res, err) {
   const { status, body } = toSafeErrorPayload(err);
+  if (status === 403 || status >= 500) {
+    const internalMessage = err instanceof Error ? err.message : String(err);
+    console.error(
+      `[slate-api] HTTP ${status} (${body.error.code}): ${redactSensitiveText(internalMessage)}`
+    );
+  }
   res.status(status).json(body);
 }
 
@@ -25930,16 +25945,31 @@ function createApiApp() {
             effectiveFullName ?? bootstrap.user?.fullName,
             resolvedEmail
           );
-          const { error: provisionErr } = await authedClient.rpc("create_organization_with_owner", {
+          const defaultSlug = slugifyName(defaultOrgName);
+          let { error: provisionErr } = await authedClient.rpc("create_organization_with_owner", {
             p_name: defaultOrgName,
-            p_slug: slugifyName(defaultOrgName),
+            p_slug: defaultSlug,
             p_account_type: "business",
             p_workspace_name: "General"
           });
+          if (provisionErr && provisionErr.code === "PGRST202") {
+            const fallbackRes = await authedClient.rpc("create_organization_with_owner", {
+              p_name: defaultOrgName,
+              p_slug: defaultSlug
+            });
+            provisionErr = fallbackRes.error;
+          }
           if (!provisionErr) {
             bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
+          } else {
+            console.error(
+              `[slate-auth] Auto-provision owner org skipped (${provisionErr.code ?? "error"}): ${provisionErr.message}`
+            );
           }
-        } catch {
+        } catch (provEx) {
+          console.error(
+            `[slate-auth] Auto-provision owner org exception: ${provEx instanceof Error ? provEx.message : String(provEx)}`
+          );
         }
       }
       res.status(200).json({
@@ -26133,15 +26163,37 @@ function createApiApp() {
       try {
         const input = parseBody(onboardingSchema, req.body);
         const supabase = createSupabaseForExpress(req, res);
-        await requireAuthenticatedUser(supabase);
+        const { user } = await requireAuthenticatedUser(supabase);
+        if (getSupabaseConfigStatus().adminReady) {
+          try {
+            const adminClient = createAdminSupabaseClient();
+            await adminClient.from("profiles").upsert(
+              {
+                id: user.id,
+                email: (user.email ?? `${user.id}@slateai.local`).toLowerCase(),
+                full_name: typeof user.user_metadata?.full_name === "string" ? user.user_metadata.full_name.trim() : null
+              },
+              { onConflict: "id", ignoreDuplicates: true }
+            );
+          } catch {
+          }
+        }
         const candidateSlug = input.slug && input.slug.length >= 3 ? input.slug : slugifyName(input.organizationName);
         const workspaceName = input.workspaceName && input.workspaceName.trim().length >= 2 ? input.workspaceName.trim() : input.accountType === "individual" ? "Personal Workspace" : "General";
-        const { data, error } = await supabase.rpc("create_organization_with_owner", {
+        let { data, error } = await supabase.rpc("create_organization_with_owner", {
           p_name: input.organizationName,
           p_slug: candidateSlug,
           p_account_type: input.accountType,
           p_workspace_name: workspaceName
         });
+        if (error && error.code === "PGRST202") {
+          const fallbackRes = await supabase.rpc("create_organization_with_owner", {
+            p_name: input.organizationName,
+            p_slug: candidateSlug
+          });
+          data = fallbackRes.data;
+          error = fallbackRes.error;
+        }
         if (error || !data?.[0]) {
           throw normalizeSupabaseError(error ?? new Error("Failed to create organization"));
         }

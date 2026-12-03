@@ -144,6 +144,18 @@ export function normalizeSupabaseError(err: unknown): SupabaseFoundationError {
   const rawMessage = typeof pgErr.message === 'string' ? pgErr.message : String(err);
 
   if (pgCode === '42501' || pgErr.status === 403) {
+    if (
+      /permission denied for (schema|table|relation|function|sequence|view)/i.test(rawMessage)
+    ) {
+      return new SupabaseFoundationError({
+        code: 'DATABASE_ERROR',
+        statusCode: 500,
+        message: rawMessage,
+        publicMessage:
+          'Your account verified, but Supabase database grants for authenticated users are incomplete. Run migration 20261202001600_fix_authenticated_grants_and_rls.sql in your Supabase SQL Editor and try again.',
+        cause: err,
+      });
+    }
     return new SupabaseFoundationError({
       code: 'FORBIDDEN',
       message: rawMessage,
