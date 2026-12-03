@@ -1,10 +1,12 @@
 /**
- * Reset Password Page (/reset-password).
- * Reached after Supabase Auth recovery callback establishes a verified server session.
+ * Email OTP Verification Page (/reset-password).
+ * Replaces legacy password reset fields with passwordless Email OTP verification.
+ * Also handles legacy recovery links seamlessly by establishing the session and routing to the workspace.
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Loader2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Loader2, Mail } from 'lucide-react';
+import { EmailOtpStep } from '../../components/auth/EmailOtpStep';
 import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../contexts/AuthContext';
@@ -12,15 +14,17 @@ import { ClientApiError, setSupabaseAuthToken, slateApi } from '../../lib/api';
 import { AppLink, useRouter } from '../../lib/router';
 
 export function ResetPasswordPage() {
-  const { session, applySession, refreshSession } = useAuth();
+  const { session, applySession } = useAuth();
   const { navigate, searchParams } = useRouter();
 
-  const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
+  const [email, setEmail] = useState(session?.user?.email ?? '');
+  const [otpStep, setOtpStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [exchangingRecovery, setExchangingRecovery] = useState(false);
-  const [invalidField, setInvalidField] = useState<'password' | 'confirm' | null>(null);
+  const [emailInvalid, setEmailInvalid] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
@@ -50,13 +54,18 @@ export function ResetPasswordPage() {
         setSupabaseAuthToken(res.accessToken);
         applySession(res.session);
         window.history.replaceState({}, '', window.location.pathname);
+        if (res.session.authenticated) {
+          navigate(res.session.needsOnboarding ? '/onboarding' : '/command-center', {
+            replace: true,
+          });
+        }
       })
       .catch((err) => {
         if (!active) return;
         setError(
           err instanceof ClientApiError
             ? err.message
-            : 'This password reset link is invalid or has expired. Please request a new one.',
+            : 'That link has expired. Enter your email below to sign in with a 6-digit OTP code instead.',
         );
       })
       .finally(() => {
@@ -66,50 +75,64 @@ export function ResetPasswordPage() {
     return () => {
       active = false;
     };
-  }, [searchParams, applySession]);
+  }, [searchParams, applySession, navigate]);
 
-  const checks = useMemo(
-    () => [
-      { label: 'At least 8 characters', ok: password.length >= 8 },
-      { label: 'One uppercase letter', ok: /[A-Z]/.test(password) },
-      { label: 'One lowercase letter', ok: /[a-z]/.test(password) },
-      { label: 'One number', ok: /[0-9]/.test(password) },
-    ],
-    [password],
-  );
-
-  const passwordValid = checks.every((c) => c.ok);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendOtp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     setError(null);
-    setInvalidField(null);
+    setInfoMessage(null);
+    setEmailInvalid(false);
 
-    if (!passwordValid) {
-      setInvalidField('password');
-      setError('Meet all password requirements before saving.');
-      return;
-    }
-    if (password !== confirm) {
-      setInvalidField('confirm');
-      setError('Passwords do not match.');
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setEmailInvalid(true);
+      setError('Enter a valid account email address.');
       return;
     }
 
-    setSubmitting(true);
+    if (otpStep) {
+      setResending(true);
+    } else {
+      setSubmitting(true);
+    }
     try {
-      await slateApi.resetPassword(password);
-      const updated = await refreshSession();
-      if (updated?.authenticated) {
-        navigate(updated.needsOnboarding ? '/onboarding' : '/command-center', { replace: true });
-      } else {
-        navigate('/login?reset=success', { replace: true });
-      }
+      const res = await slateApi.sendEmailOtp({
+        email: trimmed,
+        intent: 'login',
+      });
+      setEmail(res.email);
+      setInfoMessage(res.message);
+      setOtpStep(true);
     } catch (err) {
       setError(
         err instanceof ClientApiError
           ? err.message
-          : 'Unable to update password. Request a fresh reset link if this session expired.',
+          : 'Unable to send a verification code right now.',
+      );
+    } finally {
+      setSubmitting(false);
+      setResending(false);
+    }
+  };
+
+  const handleVerifyOtp = async (token: string) => {
+    setError(null);
+    setInfoMessage(null);
+    setSubmitting(true);
+    try {
+      const nextSession = await slateApi.verifyEmailOtp({
+        email: email.trim().toLowerCase(),
+        token,
+        intent: 'login',
+      });
+      setSupabaseAuthToken(nextSession.accessToken ?? null);
+      applySession(nextSession);
+      navigate(nextSession.needsOnboarding ? '/onboarding' : '/command-center', { replace: true });
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'That verification code is invalid or has expired. Request a new code and try again.',
       );
     } finally {
       setSubmitting(false);
@@ -118,9 +141,13 @@ export function ResetPasswordPage() {
 
   return (
     <FuturisticAuthShell
-      mode="password"
-      title="Set a new password"
-      subtitle="Choose a strong password for your Slate AI account."
+      mode={otpStep ? 'verify' : 'password'}
+      title={otpStep ? 'Enter verification code' : 'Verify with Email OTP'}
+      subtitle={
+        otpStep
+          ? 'Enter your 6-digit email verification code to sign straight into your workspace.'
+          : 'Slate AI uses passwordless Email OTP sign-in. Enter your email to receive a one-time code.'
+      }
       footer={
         <AppLink
           href="/login"
@@ -134,105 +161,93 @@ export function ResetPasswordPage() {
         {exchangingRecovery && (
           <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-700">
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#4B6E10]" aria-hidden="true" />
-            <span>Verifying your secure recovery link...</span>
+            <span>Verifying your secure link...</span>
           </div>
         )}
 
-        {!exchangingRecovery && session && session.configured && !session.authenticated && (
+        {session?.authenticated && !exchangingRecovery && (
           <FeedbackBanner
             surface="light"
-            variant="warning"
-            title="Recovery session required"
-            message="Open the password reset link sent to your email to verify your recovery session before setting a new password."
+            variant="success"
+            title="You are already signed in"
+            message="Passwords are no longer required—your account is verified and ready."
             action={
               <AppLink
-                href="/forgot-password"
-                className="text-xs font-medium text-amber-950 underline underline-offset-4"
+                href={session.needsOnboarding ? '/onboarding' : '/command-center'}
+                className="text-xs font-semibold text-emerald-950 underline underline-offset-4"
               >
-                Request a new reset link
+                Open workspace
               </AppLink>
             }
           />
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-          <div className="space-y-1.5">
-            <label htmlFor="reset-password" className="block text-sm font-medium text-slate-800">
-              New password
-            </label>
-            <input
-              id="reset-password"
-              type="password"
-              autoComplete="new-password"
-              required
-              aria-invalid={invalidField === 'password'}
-              value={password}
-              onChange={(e) => {
-                setPassword(e.target.value);
-                if (invalidField === 'password') setInvalidField(null);
-              }}
-              placeholder="Enter new password"
-              className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
-                invalidField === 'password'
-                  ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
-                  : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
-              }`}
-            />
-            <ul className="grid grid-cols-2 gap-x-4 gap-y-1 pt-1.5 text-xs">
-              {checks.map((check) => (
-                <li
-                  key={check.label}
-                  className={`flex items-center gap-1.5 ${
-                    check.ok ? 'text-emerald-700 font-medium' : 'text-slate-500'
-                  }`}
-                >
-                  <Check
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      check.ok ? 'opacity-100' : 'opacity-30'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span>{check.label}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
+        {otpStep ? (
+          <EmailOtpStep
+            email={email}
+            submitLabel="Verify & Sign in"
+            submittingLabel="Verifying code..."
+            backLabel="Change email"
+            verifying={submitting}
+            resending={resending}
+            error={error}
+            infoMessage={infoMessage}
+            onVerify={handleVerifyOtp}
+            onResend={() => handleSendOtp()}
+            onBack={() => {
+              setOtpStep(false);
+              setError(null);
+              setInfoMessage(null);
+            }}
+          />
+        ) : (
+          <form onSubmit={handleSendOtp} className="space-y-4" noValidate>
+            <div className="space-y-1.5">
+              <label htmlFor="reset-otp-email" className="block text-sm font-medium text-slate-800">
+                Work email
+              </label>
+              <input
+                id="reset-otp-email"
+                type="email"
+                autoComplete="email"
+                required
+                aria-invalid={emailInvalid}
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (emailInvalid) setEmailInvalid(false);
+                }}
+                placeholder="name@company.com"
+                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                  emailInvalid
+                    ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
+                    : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
+                }`}
+              />
+            </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="reset-confirm" className="block text-sm font-medium text-slate-800">
-              Confirm new password
-            </label>
-            <input
-              id="reset-confirm"
-              type="password"
-              autoComplete="new-password"
-              required
-              aria-invalid={invalidField === 'confirm'}
-              value={confirm}
-              onChange={(e) => {
-                setConfirm(e.target.value);
-                if (invalidField === 'confirm') setInvalidField(null);
-              }}
-              placeholder="Re-enter new password"
-              className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
-                invalidField === 'confirm'
-                  ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
-                  : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
-              }`}
-            />
-          </div>
+            {error && <FeedbackBanner surface="light" variant="error" message={error} />}
 
-          {error && <FeedbackBanner surface="light" variant="error" message={error} />}
-
-          <button
-            type="submit"
-            disabled={submitting || exchangingRecovery || !session?.authenticated}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
-          >
-            {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            <span>Update password</span>
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={submitting || exchangingRecovery || (session !== null && !session.configured)}
+              className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>Sending verification code...</span>
+                </>
+              ) : (
+                <>
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                  <span>Send verification code</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </>
+              )}
+            </button>
+          </form>
+        )}
       </div>
     </FuturisticAuthShell>
   );

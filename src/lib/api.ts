@@ -584,6 +584,28 @@ export const slateApi = {
       body: JSON.stringify(payload),
     }),
 
+  sendEmailOtp: async (payload: {
+    email: string;
+    fullName?: string;
+    intent: 'login' | 'signup';
+    next?: string;
+  }): Promise<{ ok: boolean; email: string; message: string }> =>
+    apiRequest<{ ok: boolean; email: string; message: string }>('/api/auth/otp/send', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  verifyEmailOtp: async (payload: {
+    email: string;
+    token: string;
+    fullName?: string;
+    intent?: 'login' | 'signup';
+  }): Promise<LoginResponse> =>
+    apiRequest<LoginResponse>('/api/auth/otp/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   exchangeAuthCallback: (payload: {
     code?: string;
     tokenHash?: string;

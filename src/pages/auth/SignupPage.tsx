@@ -1,10 +1,11 @@
 /**
  * Slate AI Registration Page (/signup).
- * Enforces password rules, handles email verification handoff, and provides inline Interactive Demo access (no popup, no Google OAuth).
+ * Passwordless Supabase Email OTP registration with inline Interactive Demo access.
  */
 
-import React, { useMemo, useState } from 'react';
-import { ArrowRight, Check, Loader2, Play } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, Loader2, Mail, Play } from 'lucide-react';
+import { EmailOtpStep } from '../../components/auth/EmailOtpStep';
 import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { InteractiveDemoPanel } from '../../components/auth/InteractiveDemoPanel';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
@@ -24,31 +25,23 @@ export function SignupPage() {
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [otpStep, setOtpStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [demoInlineOpen, setDemoInlineOpen] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoError, setDemoError] = useState<string | null>(null);
-  const [invalidField, setInvalidField] = useState<'name' | 'email' | 'password' | null>(null);
+  const [invalidField, setInvalidField] = useState<'name' | 'email' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
-  const checks = useMemo(
-    () => [
-      { label: 'At least 8 characters', ok: password.length >= 8 },
-      { label: 'One uppercase letter', ok: /[A-Z]/.test(password) },
-      { label: 'One lowercase letter', ok: /[a-z]/.test(password) },
-      { label: 'One number', ok: /[0-9]/.test(password) },
-    ],
-    [password],
-  );
-
-  const passwordValid = checks.every((c) => c.ok);
   const demoAccessEnabled = session?.demoAccessEnabled !== false;
   const disabled = submitting || demoLoading || (session !== null && !session.configured);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfoMessage(null);
     setInvalidField(null);
 
     if (fullName.trim().length < 2) {
@@ -56,36 +49,51 @@ export function SignupPage() {
       setError('Enter your full name (at least 2 characters).');
       return;
     }
-    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setInvalidField('email');
       setError('Enter a valid work email address.');
-      return;
-    }
-    if (!passwordValid) {
-      setInvalidField('password');
-      setError('Please meet all password requirements before continuing.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const result = await slateApi.signup({
+      const res = await slateApi.sendEmailOtp({
         fullName: fullName.trim(),
-        email: email.trim(),
-        password,
+        email: trimmedEmail,
+        intent: 'signup',
         next: nextParam ?? undefined,
       });
+      setEmail(res.email);
+      setInfoMessage(res.message);
+      setOtpStep(true);
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Unable to send your verification code right now. Please try again.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
-      if (result.requiresEmailVerification || !result.session) {
-        navigate(`/verify-email?email=${encodeURIComponent(result.email)}`, { replace: true });
-        return;
-      }
-
-      setSupabaseAuthToken(result.accessToken ?? null);
-      applySession(result.session);
+  const handleVerifyOtp = async (token: string) => {
+    setError(null);
+    setInfoMessage(null);
+    setSubmitting(true);
+    try {
+      const nextSession = await slateApi.verifyEmailOtp({
+        email: email.trim().toLowerCase(),
+        token,
+        fullName: fullName.trim(),
+        intent: 'signup',
+      });
+      setSupabaseAuthToken(nextSession.accessToken ?? null);
+      applySession(nextSession);
       if (nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')) {
         navigate(nextParam, { replace: true });
-      } else if (result.session.needsOnboarding) {
+      } else if (nextSession.needsOnboarding) {
         navigate('/onboarding', { replace: true });
       } else {
         navigate('/command-center', { replace: true });
@@ -94,10 +102,33 @@ export function SignupPage() {
       setError(
         err instanceof ClientApiError
           ? err.message
-          : 'Unable to create your account right now. Please try again.',
+          : 'That verification code is invalid or has expired. Please try again.',
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    setError(null);
+    setInfoMessage(null);
+    setResending(true);
+    try {
+      const res = await slateApi.sendEmailOtp({
+        fullName: fullName.trim(),
+        email: email.trim().toLowerCase(),
+        intent: 'signup',
+        next: nextParam ?? undefined,
+      });
+      setInfoMessage(res.message);
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Unable to resend verification code right now. Please wait a moment.',
+      );
+    } finally {
+      setResending(false);
     }
   };
 
@@ -137,19 +168,30 @@ export function SignupPage() {
 
   return (
     <FuturisticAuthShell
-      mode="signup"
+      mode={otpStep ? 'verify' : 'signup'}
       nextParam={nextParam}
       onModeTabClick={() => {
         if (!demoLoading) {
           setDemoInlineOpen(false);
           setDemoError(null);
+          setOtpStep(false);
+          setError(null);
+          setInfoMessage(null);
         }
       }}
-      title={demoInlineOpen ? 'Explore Slate AI Demo' : 'Create your account'}
+      title={
+        demoInlineOpen
+          ? 'Explore Slate AI Demo'
+          : otpStep
+            ? 'Verify your email'
+            : 'Create your account'
+      }
       subtitle={
         demoInlineOpen
           ? 'Enter your name and email to open the interactive demo workspace with sample enterprise data.'
-          : 'Start with a verified account, then configure your individual or business workspace.'
+          : otpStep
+            ? 'Enter the 6-digit code sent to your inbox to activate your account and open workspace setup.'
+            : 'Get started in seconds with passwordless email OTP verification — no password to remember.'
       }
       footer={
         demoInlineOpen ? undefined : (
@@ -180,6 +222,24 @@ export function SignupPage() {
           }}
           onSubmit={handleDemoSubmit}
         />
+      ) : otpStep ? (
+        <EmailOtpStep
+          email={email}
+          submitLabel="Verify & Create account"
+          submittingLabel="Verifying code..."
+          backLabel="Edit details"
+          verifying={submitting}
+          resending={resending}
+          error={error}
+          infoMessage={infoMessage}
+          onVerify={handleVerifyOtp}
+          onResend={handleResendOtp}
+          onBack={() => {
+            setOtpStep(false);
+            setError(null);
+            setInfoMessage(null);
+          }}
+        />
       ) : (
         <div className="space-y-4">
           <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
@@ -199,7 +259,7 @@ export function SignupPage() {
                   if (invalidField === 'name') setInvalidField(null);
                 }}
                 placeholder="Alex Rivera"
-                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                   invalidField === 'name'
                     ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
                     : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
@@ -223,54 +283,15 @@ export function SignupPage() {
                   if (invalidField === 'email') setInvalidField(null);
                 }}
                 placeholder="alex@company.com"
-                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                   invalidField === 'email'
                     ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
                     : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
                 }`}
               />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="signup-password" className="block text-sm font-medium text-slate-800">
-                Password
-              </label>
-              <input
-                id="signup-password"
-                type="password"
-                autoComplete="new-password"
-                required
-                aria-invalid={invalidField === 'password'}
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  if (invalidField === 'password') setInvalidField(null);
-                }}
-                placeholder="Create a strong password"
-                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
-                  invalidField === 'password'
-                    ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
-                    : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
-                }`}
-              />
-              <ul className="grid grid-cols-2 gap-x-4 gap-y-1 pt-1 text-xs">
-                {checks.map((check) => (
-                  <li
-                    key={check.label}
-                    className={`flex items-center gap-1.5 ${
-                      check.ok ? 'text-emerald-700 font-medium' : 'text-slate-500'
-                    }`}
-                  >
-                    <Check
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        check.ok ? 'opacity-100' : 'opacity-30'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span>{check.label}</span>
-                  </li>
-                ))}
-              </ul>
+              <p className="text-xs text-slate-500">
+                We&apos;ll send a 6-digit verification code to activate your account instantly.
+              </p>
             </div>
 
             {error && <FeedbackBanner surface="light" variant="error" message={error} />}
@@ -283,11 +304,12 @@ export function SignupPage() {
               {submitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  <span>Creating account...</span>
+                  <span>Sending verification code...</span>
                 </>
               ) : (
                 <>
-                  <span>Create account</span>
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                  <span>Send verification code</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </>
               )}

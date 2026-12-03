@@ -1,10 +1,11 @@
 /**
  * Slate AI Login Page (/login).
- * Uses real Supabase Auth email/password and inline Interactive Demo access (no popup, no Google OAuth).
+ * Passwordless Supabase Email OTP authentication with inline Interactive Demo access.
  */
 
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Loader2, Play } from 'lucide-react';
+import { ArrowRight, KeyRound, Loader2, Mail, Play } from 'lucide-react';
+import { EmailOtpStep } from '../../components/auth/EmailOtpStep';
 import { FuturisticAuthShell } from '../../components/auth/FuturisticAuthShell';
 import { InteractiveDemoPanel } from '../../components/auth/InteractiveDemoPanel';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
@@ -23,7 +24,6 @@ export function LoginPage() {
 
   const nextParam = searchParams.get('next');
   const callbackError = searchParams.get('error');
-  const resetSuccess = searchParams.get('reset') === 'success';
   const verifiedSuccess = searchParams.get('verified') === '1';
 
   const reviewAvailable = Boolean(
@@ -38,7 +38,9 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [otpStep, setOtpStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [demoInlineOpen, setDemoInlineOpen] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoError, setDemoError] = useState<string | null>(null);
@@ -46,12 +48,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(
     callbackError ? decodeURIComponent(callbackError) : null,
   );
-  const [resendingVerification, setResendingVerification] = useState(false);
-  const [resendSuccess, setResendSuccess] = useState<string | null>(null);
-
-  const isUnverifiedEmailError = Boolean(
-    error && /not verified|verify your email|not confirmed/i.test(error),
-  );
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   const demoAccessEnabled = session?.demoAccessEnabled !== false;
   const disabled =
@@ -72,93 +69,126 @@ export function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setResendSuccess(null);
+    setInfoMessage(null);
     setInvalidField(null);
 
-    if (!email.trim()) {
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail) {
       setInvalidField('email');
       setError('Enter your email address.');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setInvalidField('email');
       setError('Enter a valid email address.');
       return;
     }
-    if (!password) {
-      setInvalidField('password');
-      setError('Enter your password.');
+
+    // Preview-only Screen Review Mode (only active when Supabase env vars are not configured)
+    if (reviewAvailable) {
+      if (!password) {
+        setInvalidField('password');
+        setError('Enter your review password.');
+        return;
+      }
+      if (needsFirstRunClaim) {
+        if (password.length < 8) {
+          setInvalidField('password');
+          setError('Choose a review password of at least 8 characters.');
+          return;
+        }
+        if (password !== confirmPassword) {
+          setInvalidField('confirm');
+          setError('Passwords do not match. Re-enter your review password to confirm.');
+          return;
+        }
+      }
+
+      setSubmitting(true);
+      try {
+        const res = needsFirstRunClaim
+          ? await slateApi.claimReviewAccess({ email: trimmedEmail, password })
+          : await slateApi.loginReviewAccess({ email: trimmedEmail, password });
+        setReviewAuthToken(res.token);
+        applySession(res.session);
+        redirectAfterAuth(res.session);
+      } catch (err) {
+        setError(
+          err instanceof ClientApiError
+            ? err.message
+            : 'Unable to sign in right now. Please try again.',
+        );
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
-    if (needsFirstRunClaim) {
-      if (password.length < 8) {
-        setInvalidField('password');
-        setError('Choose a review password of at least 8 characters.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setInvalidField('confirm');
-        setError('Passwords do not match. Re-enter your review password to confirm.');
-        return;
-      }
-    }
-
+    // Passwordless Supabase Email OTP flow
     setSubmitting(true);
     try {
-      if (needsFirstRunClaim) {
-        const { token, session: nextSession } = await slateApi.claimReviewAccess({
-          email: email.trim(),
-          password,
-        });
-        setReviewAuthToken(token);
-        applySession(nextSession);
-        redirectAfterAuth(nextSession);
-        return;
-      }
-
-      if (reviewAvailable) {
-        const { token, session: nextSession } = await slateApi.loginReviewAccess({
-          email: email.trim(),
-          password,
-        });
-        setReviewAuthToken(token);
-        applySession(nextSession);
-        redirectAfterAuth(nextSession);
-        return;
-      }
-
-      const nextSession = await slateApi.login({ email: email.trim(), password });
-      setSupabaseAuthToken(nextSession.accessToken ?? null);
-      applySession(nextSession);
-      redirectAfterAuth(nextSession);
+      const res = await slateApi.sendEmailOtp({
+        email: trimmedEmail,
+        intent: 'login',
+        next: nextParam ?? undefined,
+      });
+      setEmail(res.email);
+      setInfoMessage(res.message);
+      setOtpStep(true);
     } catch (err) {
-      if (err instanceof ClientApiError) {
-        setError(err.message);
-      } else {
-        setError('Unable to sign in right now. Please try again.');
-      }
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Unable to send a verification code right now. Please try again.',
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleInlineResendVerification = async () => {
-    if (!email.trim() || resendingVerification) return;
-    setResendingVerification(true);
-    setResendSuccess(null);
+  const handleVerifyOtp = async (token: string) => {
+    setError(null);
+    setInfoMessage(null);
+    setSubmitting(true);
     try {
-      const res = await slateApi.resendVerification(email.trim());
-      setResendSuccess(res.message);
-      setError(null);
+      const nextSession = await slateApi.verifyEmailOtp({
+        email: email.trim().toLowerCase(),
+        token,
+        intent: 'login',
+      });
+      setSupabaseAuthToken(nextSession.accessToken ?? null);
+      applySession(nextSession);
+      redirectAfterAuth(nextSession);
     } catch (err) {
       setError(
         err instanceof ClientApiError
           ? err.message
-          : 'Unable to resend verification email right now. Please try again shortly.',
+          : 'That verification code is invalid or has expired. Please try again.',
       );
     } finally {
-      setResendingVerification(false);
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    setError(null);
+    setInfoMessage(null);
+    setResending(true);
+    try {
+      const res = await slateApi.sendEmailOtp({
+        email: email.trim().toLowerCase(),
+        intent: 'login',
+        next: nextParam ?? undefined,
+      });
+      setInfoMessage(res.message);
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError
+          ? err.message
+          : 'Unable to resend verification code right now. Please wait a moment.',
+      );
+    } finally {
+      setResending(false);
     }
   };
 
@@ -196,23 +226,30 @@ export function LoginPage() {
     ? 'Explore Slate AI Demo'
     : needsFirstRunClaim
       ? 'Set up Screen Review access'
-      : 'Welcome back';
+      : otpStep
+        ? 'Enter verification code'
+        : 'Welcome back';
 
   const cardSubtitle = demoInlineOpen
     ? 'Enter your name and email to open the interactive demo workspace with sample enterprise data.'
     : needsFirstRunClaim
       ? 'Claim one-time reviewer credentials on the server to open all developed Slate AI dashboard screens.'
-      : 'Sign in to your organization workspaces and intelligence command center.';
+      : otpStep
+        ? 'Verify your one-time email code to sign straight into your Slate AI workspace.'
+        : 'Sign in passwordlessly with a one-time verification code sent to your work email.';
 
   return (
     <FuturisticAuthShell
-      mode="login"
+      mode={otpStep ? 'verify' : 'login'}
       nextParam={nextParam}
       hideModeSwitch={reviewAvailable}
       onModeTabClick={() => {
         if (!demoLoading) {
           setDemoInlineOpen(false);
           setDemoError(null);
+          setOtpStep(false);
+          setError(null);
+          setInfoMessage(null);
         }
       }}
       title={cardTitle}
@@ -259,21 +296,31 @@ export function LoginPage() {
           }}
           onSubmit={handleDemoSubmit}
         />
+      ) : otpStep ? (
+        <EmailOtpStep
+          email={email}
+          submitLabel="Verify & Sign in"
+          submittingLabel="Verifying code..."
+          backLabel="Change email"
+          verifying={submitting}
+          resending={resending}
+          error={error}
+          infoMessage={infoMessage}
+          onVerify={handleVerifyOtp}
+          onResend={handleResendOtp}
+          onBack={() => {
+            setOtpStep(false);
+            setError(null);
+            setInfoMessage(null);
+          }}
+        />
       ) : (
         <div className="space-y-4">
-          {resetSuccess && (
-            <FeedbackBanner
-              surface="light"
-              variant="success"
-              message="Your password has been updated. Sign in with your new credentials."
-            />
-          )}
-
           {verifiedSuccess && (
             <FeedbackBanner
               surface="light"
               variant="success"
-              message="Your email address has been verified. Sign in to access your Slate AI workspace."
+              message="Your email address has been verified. Enter your email below for a one-time sign-in code."
             />
           )}
 
@@ -307,107 +354,77 @@ export function LoginPage() {
                   if (invalidField === 'email') setInvalidField(null);
                 }}
                 placeholder="name@company.com"
-                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                   invalidField === 'email'
                     ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
                     : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
                 }`}
               />
+              {!reviewAvailable && (
+                <p className="text-xs text-slate-500">
+                  We&apos;ll email a 6-digit verification code — no password required.
+                </p>
+              )}
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="login-password" className="block text-sm font-medium text-slate-800">
-                  {needsFirstRunClaim ? 'Create review password' : 'Password'}
-                </label>
-                {!reviewAvailable && (
-                  <AppLink
-                    href="/forgot-password"
-                    className="text-xs font-medium text-slate-600 hover:text-slate-900 underline-offset-4 hover:underline whitespace-nowrap shrink-0"
-                  >
-                    Forgot password?
-                  </AppLink>
-                )}
-              </div>
-              <input
-                id="login-password"
-                type="password"
-                autoComplete={needsFirstRunClaim ? 'new-password' : 'current-password'}
-                required
-                aria-invalid={invalidField === 'password'}
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  if (invalidField === 'password') setInvalidField(null);
-                }}
-                placeholder={needsFirstRunClaim ? 'Minimum 8 characters' : 'Enter your password'}
-                className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
-                  invalidField === 'password'
-                    ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
-                    : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
-                }`}
-              />
-            </div>
+            {reviewAvailable && (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="login-password" className="block text-sm font-medium text-slate-800">
+                    {needsFirstRunClaim ? 'Create review password' : 'Review password'}
+                  </label>
+                  <input
+                    id="login-password"
+                    type="password"
+                    autoComplete={needsFirstRunClaim ? 'new-password' : 'current-password'}
+                    required
+                    aria-invalid={invalidField === 'password'}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (invalidField === 'password') setInvalidField(null);
+                    }}
+                    placeholder={needsFirstRunClaim ? 'Minimum 8 characters' : 'Enter your password'}
+                    className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                      invalidField === 'password'
+                        ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
+                        : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
+                    }`}
+                  />
+                </div>
 
-            {needsFirstRunClaim && (
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="login-confirm-password"
-                  className="block text-sm font-medium text-slate-800"
-                >
-                  Confirm review password
-                </label>
-                <input
-                  id="login-confirm-password"
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  aria-invalid={invalidField === 'confirm'}
-                  value={confirmPassword}
-                  onChange={(e) => {
-                    setConfirmPassword(e.target.value);
-                    if (invalidField === 'confirm') setInvalidField(null);
-                  }}
-                  placeholder="Re-enter your password"
-                  className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
-                    invalidField === 'confirm'
-                      ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
-                      : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
-                  }`}
-                />
-              </div>
-            )}
-
-            {resendSuccess && (
-              <FeedbackBanner surface="light" variant="success" message={resendSuccess} />
-            )}
-
-            {error && (
-              <FeedbackBanner
-                surface="light"
-                variant="error"
-                message={error}
-                action={
-                  isUnverifiedEmailError && email.trim() ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleInlineResendVerification()}
-                      disabled={resendingVerification}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-950 underline underline-offset-4 hover:text-red-800 disabled:opacity-50"
+                {needsFirstRunClaim && (
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="login-confirm-password"
+                      className="block text-sm font-medium text-slate-800"
                     >
-                      {resendingVerification && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      )}
-                      <span>
-                        {resendingVerification
-                          ? 'Sending verification email...'
-                          : 'Resend verification email'}
-                      </span>
-                    </button>
-                  ) : undefined
-                }
-              />
+                      Confirm review password
+                    </label>
+                    <input
+                      id="login-confirm-password"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      aria-invalid={invalidField === 'confirm'}
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        if (invalidField === 'confirm') setInvalidField(null);
+                      }}
+                      placeholder="Re-enter your password"
+                      className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                        invalidField === 'confirm'
+                          ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
+                          : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
+                      }`}
+                    />
+                  </div>
+                )}
+              </>
             )}
+
+            {error && <FeedbackBanner surface="light" variant="error" message={error} />}
 
             <button
               type="submit"
@@ -417,16 +434,28 @@ export function LoginPage() {
               {submitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  <span>{needsFirstRunClaim ? 'Securing access...' : 'Signing in...'}</span>
+                  <span>
+                    {needsFirstRunClaim
+                      ? 'Securing access...'
+                      : reviewAvailable
+                        ? 'Signing in...'
+                        : 'Sending verification code...'}
+                  </span>
                 </>
               ) : needsFirstRunClaim ? (
                 <>
                   <KeyRound className="h-4 w-4" aria-hidden="true" />
                   <span>Claim review access &amp; open dashboard</span>
                 </>
-              ) : (
+              ) : reviewAvailable ? (
                 <>
                   <span>Sign in</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </>
+              ) : (
+                <>
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                  <span>Send verification code</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </>
               )}

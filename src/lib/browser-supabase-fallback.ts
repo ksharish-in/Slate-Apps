@@ -677,6 +677,108 @@ export async function handleBrowserSupabaseFallback<T>(
     } as T;
   }
 
+  if (pathname === '/api/auth/otp/send' && method === 'POST') {
+    const email = String(body.email ?? '').trim().toLowerCase();
+    const fullName = typeof body.fullName === 'string' && body.fullName.trim().length >= 2
+      ? body.fullName.trim()
+      : undefined;
+    const intent = body.intent === 'signup' ? 'signup' : 'login';
+    const nextSafe = sanitizeInternalRedirect(
+      typeof body.next === 'string' ? body.next : null,
+      intent === 'signup' ? '/onboarding' : '/command-center',
+    );
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: {
+        shouldCreateUser: intent === 'signup',
+        emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(nextSafe)}`,
+        ...(fullName ? { data: { full_name: fullName } } : {}),
+      },
+    });
+    if (error) {
+      const msg = error.message || '';
+      if (error.status === 429 || /rate limit|security purposes|after \d+ seconds/i.test(msg)) {
+        throw new ClientApiError(
+          429,
+          'RATE_LIMITED',
+          'Please wait a minute before requesting another verification code.',
+        );
+      }
+      if (/signups not allowed/i.test(msg)) {
+        throw new ClientApiError(
+          404,
+          'NOT_FOUND',
+          'No Slate AI account exists for this email yet. Switch to Create account to get started.',
+        );
+      }
+      throw new ClientApiError(400, 'OTP_SEND_FAILED', msg || 'Unable to send verification code.');
+    }
+    return {
+      ok: true,
+      email,
+      message: `We sent a 6-digit verification code to ${email}.`,
+    } as T;
+  }
+
+  if (pathname === '/api/auth/otp/verify' && method === 'POST') {
+    const email = String(body.email ?? '').trim().toLowerCase();
+    const token = String(body.token ?? '').trim();
+    const fullName = typeof body.fullName === 'string' && body.fullName.trim().length >= 2
+      ? body.fullName.trim()
+      : undefined;
+    const intent = body.intent === 'signup' ? 'signup' : 'login';
+    const tryTypes: Array<'email' | 'signup' | 'magiclink'> =
+      intent === 'signup' ? ['email', 'signup', 'magiclink'] : ['email', 'magiclink', 'signup'];
+
+    let accessToken: string | null = null;
+    let userId: string | null = null;
+    let lastError: { message?: string; status?: number } | null = null;
+
+    for (const otpType of tryTypes) {
+      const { data, error } = await supabase.auth.verifyOtp({
+        email,
+        token,
+        type: otpType,
+      });
+      if (!error && data.session) {
+        accessToken = data.session.access_token ?? null;
+        userId = data.user?.id ?? null;
+        lastError = null;
+        break;
+      }
+      lastError = error;
+    }
+
+    if (lastError || !accessToken) {
+      const msg = lastError?.message ?? '';
+      if (lastError?.status === 429 || /rate limit/i.test(msg)) {
+        throw new ClientApiError(
+          429,
+          'RATE_LIMITED',
+          'Too many verification attempts. Please wait a minute and request a new code.',
+        );
+      }
+      throw new ClientApiError(
+        401,
+        'UNAUTHENTICATED',
+        'That verification code is invalid or has expired. Request a fresh code and try again.',
+      );
+    }
+
+    if (fullName && userId) {
+      await supabase.auth.updateUser({ data: { full_name: fullName } }).catch(() => {});
+      await supabase.from('profiles').update({ full_name: fullName }).eq('id', userId);
+    }
+
+    const bootstrap = await buildBrowserSessionBootstrap();
+    return {
+      ...bootstrap,
+      accessToken,
+      demoAccessEnabled: true,
+      isDemoSession: false,
+    } as T;
+  }
+
   if (pathname === '/api/auth/signup' && method === 'POST') {
     const fullName = String(body.fullName ?? '').trim();
     const email = String(body.email ?? '').trim().toLowerCase();

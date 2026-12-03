@@ -84,6 +84,23 @@ const sessionExchangeSchema = z.object({
   refreshToken: z.string().trim().min(6).max(2048).optional(),
 });
 
+const sendOtpSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').transform((v) => v.toLowerCase()),
+  fullName: z.string().trim().min(2, 'Enter your full name (at least 2 characters).').max(120).optional(),
+  intent: z.enum(['login', 'signup']).default('login'),
+  next: z.string().trim().max(500).optional(),
+});
+
+const verifyOtpSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').transform((v) => v.toLowerCase()),
+  token: z
+    .string()
+    .trim()
+    .regex(/^\d{6,8}$/, 'Enter the 6-digit verification code sent to your email.'),
+  fullName: z.string().trim().min(2).max(120).optional(),
+  intent: z.enum(['login', 'signup']).default('login'),
+});
+
 const createTaskSchema = z.object({
   workspaceId: z.string().uuid(),
   title: z.string().trim().min(2, 'Task title is required.').max(180),
@@ -600,6 +617,125 @@ export function createApiApp(): Express {
       res.status(200).json({
         ...bootstrap,
         accessToken: data.session?.access_token ?? null,
+        demoAccessEnabled: isDemoAccessEnabled(),
+        isDemoSession: false,
+      });
+    } catch (err) {
+      sendApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/otp/send', requireSupabaseConfigured, async (req: Request, res: Response) => {
+    try {
+      const input = parseBody(sendOtpSchema, req.body);
+      const supabase = createSupabaseForExpress(req, res);
+      const origin = resolveAppOrigin(req);
+      const nextSafe = sanitizeInternalRedirect(
+        input.next,
+        input.intent === 'signup' ? '/onboarding' : '/command-center',
+      );
+      const emailRedirectTo = `${origin}/auth/callback?next=${encodeURIComponent(nextSafe)}`;
+
+      const { error } = await supabase.auth.signInWithOtp({
+        email: input.email,
+        options: {
+          shouldCreateUser: input.intent === 'signup',
+          emailRedirectTo,
+          ...(input.fullName ? { data: { full_name: input.fullName } } : {}),
+        },
+      });
+
+      if (error) {
+        const msg = error.message || '';
+        if (error.status === 429 || /rate limit|security purposes|after \d+ seconds/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            statusCode: 429,
+            message: msg,
+            publicMessage: 'Please wait a minute before requesting another verification code.',
+          });
+        }
+        if (/signups not allowed/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: 'RESOURCE_NOT_FOUND',
+            statusCode: 404,
+            message: msg,
+            publicMessage:
+              'No Slate AI account exists for this email yet. Switch to Create account to get started.',
+          });
+        }
+        throw new SupabaseFoundationError({
+          code: 'VALIDATION_ERROR',
+          message: msg,
+          publicMessage: msg || 'Unable to send verification code right now. Please try again.',
+        });
+      }
+
+      res.status(200).json({
+        ok: true,
+        email: input.email,
+        message: `We sent a 6-digit verification code to ${input.email}.`,
+      });
+    } catch (err) {
+      sendApiError(res, err);
+    }
+  });
+
+  app.post('/api/auth/otp/verify', requireSupabaseConfigured, async (req: Request, res: Response) => {
+    try {
+      const input = parseBody(verifyOtpSchema, req.body);
+      const supabase = createSupabaseForExpress(req, res);
+
+      // Try standard email OTP verification first, with safe fallback to signup/magiclink OTP types
+      const tryTypes: Array<'email' | 'signup' | 'magiclink'> =
+        input.intent === 'signup' ? ['email', 'signup', 'magiclink'] : ['email', 'magiclink', 'signup'];
+
+      let verifiedData: { session: { access_token: string } | null; user: { id: string } | null } | null = null;
+      let lastError: { message?: string; status?: number } | null = null;
+
+      for (const otpType of tryTypes) {
+        const { data, error } = await supabase.auth.verifyOtp({
+          email: input.email,
+          token: input.token,
+          type: otpType,
+        });
+        if (!error && data.session) {
+          verifiedData = data;
+          lastError = null;
+          break;
+        }
+        lastError = error;
+      }
+
+      if (lastError || !verifiedData?.session) {
+        const msg = lastError?.message ?? '';
+        if (lastError?.status === 429 || /rate limit/i.test(msg)) {
+          throw new SupabaseFoundationError({
+            code: 'VALIDATION_ERROR',
+            statusCode: 429,
+            message: msg,
+            publicMessage: 'Too many verification attempts. Please wait a minute and request a new code.',
+          });
+        }
+        throw new SupabaseFoundationError({
+          code: 'UNAUTHENTICATED',
+          message: msg || 'Invalid or expired OTP code.',
+          publicMessage: 'That verification code is invalid or has expired. Request a fresh code and try again.',
+        });
+      }
+
+      if (input.fullName && verifiedData.user?.id) {
+        await supabase.auth.updateUser({ data: { full_name: input.fullName } }).catch(() => {});
+        await supabase
+          .from('profiles')
+          .update({ full_name: input.fullName })
+          .eq('id', verifiedData.user.id);
+      }
+
+      const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      res.status(200).json({
+        ...bootstrap,
+        accessToken: verifiedData.session.access_token ?? null,
         demoAccessEnabled: isDemoAccessEnabled(),
         isDemoSession: false,
       });

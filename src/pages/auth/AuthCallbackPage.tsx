@@ -168,7 +168,7 @@ export function AuthCallbackPage() {
             href="/verify-email"
             className="font-medium text-slate-700 underline decoration-slate-300 underline-offset-4 hover:text-slate-950 whitespace-nowrap"
           >
-            Resend verification
+            Verify with OTP code
           </AppLink>
         </div>
       }
@@ -204,13 +204,13 @@ export function AuthCallbackPage() {
                 href="/login"
                 className="flex h-11 items-center justify-center rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
               >
-                Go to sign in
+                Sign in with OTP
               </AppLink>
               <AppLink
                 href="/verify-email"
                 className="flex h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-900 transition-colors hover:bg-slate-50 whitespace-nowrap"
               >
-                Resend link
+                Enter email code
               </AppLink>
             </div>
           </div>
