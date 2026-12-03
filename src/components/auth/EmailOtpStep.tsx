@@ -61,7 +61,7 @@ export function EmailOtpStep({
     e.preventDefault();
     const cleaned = code.replace(/\D/g, '');
     if (cleaned.length < 6) {
-      setLocalError('Enter the 6-digit verification code sent to your email.');
+      setLocalError('Enter the verification code sent to your email.');
       return;
     }
     setLocalError(null);
@@ -123,15 +123,15 @@ export function EmailOtpStep({
             aria-invalid={Boolean(displayError)}
             value={code}
             onChange={(e) => handleCodeChange(e.target.value)}
-            placeholder="000000"
-            className={`h-12 w-full rounded-lg border bg-white px-4 text-center font-mono text-lg font-semibold tracking-[0.35em] text-slate-950 placeholder:tracking-[0.35em] placeholder:text-slate-300 transition-colors focus:outline-none focus:ring-2 ${
+            placeholder="Enter code"
+            className={`h-12 w-full rounded-lg border bg-white px-4 text-center font-mono text-lg font-semibold tracking-[0.28em] text-slate-950 placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
               displayError
                 ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
                 : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
             }`}
           />
           <p className="text-xs text-slate-500">
-            Check your inbox or spam folder and enter the 6-digit code from Slate AI.
+            Check your inbox or spam folder and enter the verification code from Slate AI.
           </p>
         </div>
 

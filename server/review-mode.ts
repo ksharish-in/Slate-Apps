@@ -300,7 +300,7 @@ function setSandboxSessionCookie(req: Request, res: Response, token: string, max
   res.setHeader('Set-Cookie', nextCookies);
 }
 
-function clearSandboxSessionCookie(req: Request, res: Response): void {
+export function clearSandboxSessionCookie(req: Request, res: Response): void {
   setSandboxSessionCookie(req, res, '', 0);
 }
 
@@ -442,6 +442,16 @@ interface ReviewSandboxState {
 }
 
 let sandboxState: ReviewSandboxState | null = null;
+const MAX_DEMO_SANDBOXES = 40;
+const demoSandboxes = new Map<string, ReviewSandboxState>();
+
+const DEMO_ROLE_NAMES: Record<string, string> = {
+  owner: 'Owner',
+  admin: 'Admin',
+  analyst: 'Analyst',
+  member: 'Member',
+  viewer: 'Viewer',
+};
 
 function nowIso(offsetMinutes = 0): string {
   return new Date(Date.now() + offsetMinutes * 60_000).toISOString();
@@ -2194,6 +2204,21 @@ function buildReviewSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxSt
 }
 
 function getSandbox(principal: VerifiedReviewPrincipal): ReviewSandboxState {
+  if (principal.scope === 'demo') {
+    const existing = demoSandboxes.get(principal.tokenId);
+    if (existing) {
+      return existing;
+    }
+    if (demoSandboxes.size >= MAX_DEMO_SANDBOXES) {
+      const oldestKey = demoSandboxes.keys().next().value;
+      if (oldestKey) {
+        demoSandboxes.delete(oldestKey);
+      }
+    }
+    const fresh = buildReviewSandbox(principal);
+    demoSandboxes.set(principal.tokenId, fresh);
+    return fresh;
+  }
   if (!sandboxState) {
     sandboxState = buildReviewSandbox(principal);
   }
@@ -2504,6 +2529,13 @@ export function registerReviewModeRoutes(app: Express): void {
       .max(64)
       .optional()
       .default('interactive_demo'),
+    acceptedSampleDataNotice: z
+      .boolean()
+      .optional()
+      .refine(
+        (val) => val !== false,
+        'Please confirm that this interactive demo displays sample data only before entering.',
+      ),
   });
 
   async function persistDemoLeadToSupabase(params: {
@@ -2670,6 +2702,9 @@ export function registerReviewModeRoutes(app: Express): void {
       // --- Auth Logout ---
       if (method === 'POST' && path === '/auth/logout') {
         revokedTokenIds.add(principal.tokenId);
+        if (principal.scope === 'demo') {
+          demoSandboxes.delete(principal.tokenId);
+        }
         clearSandboxSessionCookie(req, res);
         res.status(200).json({ ok: true });
         return;
@@ -2744,6 +2779,179 @@ export function registerReviewModeRoutes(app: Express): void {
         res
           .status(200)
           .json({ overview: buildOverviewSafe(state, ws?.organizationId ?? state.activeOrganizationId) });
+        return;
+      }
+
+      // --- Manage Workspace Members (Demo Sandbox) ---
+      const wsMembersMatch = path.match(/^\/workspaces\/([^/]+)\/members$/);
+      if (method === 'POST' && wsMembersMatch) {
+        const ws = state.workspaces.find((w) => w.id === wsMembersMatch[1]);
+        const body = req.body as { userId?: string; roleKey?: string };
+        const roleKey =
+          body.roleKey && ['admin', 'analyst', 'member', 'viewer'].includes(body.roleKey)
+            ? body.roleKey
+            : 'member';
+        const orgMember = state.members.find((m) => m.userId === body.userId);
+        if (ws && orgMember) {
+          const existing = state.workspaceMembers.find(
+            (wm) => wm.workspaceId === ws.id && wm.userId === orgMember.userId,
+          );
+          if (existing) {
+            existing.roleKey = roleKey;
+            existing.roleName = DEMO_ROLE_NAMES[roleKey] ?? 'Member';
+          } else {
+            state.workspaceMembers.push({
+              id: crypto.randomUUID(),
+              workspaceId: ws.id,
+              userId: orgMember.userId,
+              email: orgMember.email,
+              fullName: orgMember.fullName,
+              roleKey,
+              roleName: DEMO_ROLE_NAMES[roleKey] ?? 'Member',
+            });
+          }
+        }
+        res
+          .status(200)
+          .json(buildOverviewSafe(state, ws?.organizationId ?? state.activeOrganizationId));
+        return;
+      }
+
+      const wsMemberDeleteMatch = path.match(/^\/workspaces\/([^/]+)\/members\/([^/]+)$/);
+      if (method === 'DELETE' && wsMemberDeleteMatch) {
+        const ws = state.workspaces.find((w) => w.id === wsMemberDeleteMatch[1]);
+        state.workspaceMembers = state.workspaceMembers.filter(
+          (wm) => !(wm.workspaceId === wsMemberDeleteMatch[1] && wm.userId === wsMemberDeleteMatch[2]),
+        );
+        res
+          .status(200)
+          .json(buildOverviewSafe(state, ws?.organizationId ?? state.activeOrganizationId));
+        return;
+      }
+
+      // --- Organization Members Role Update & Removal (Demo Sandbox) ---
+      const orgMemberMatch = path.match(/^\/organizations\/([^/]+)\/members\/([^/]+)$/);
+      if (orgMemberMatch && method === 'PATCH') {
+        const targetUserId = orgMemberMatch[2];
+        const body = req.body as { roleKey?: string };
+        const roleKey =
+          body.roleKey && ['owner', 'admin', 'analyst', 'member', 'viewer'].includes(body.roleKey)
+            ? body.roleKey
+            : null;
+        if (!roleKey || targetUserId === principal.userId) {
+          res.status(400).json({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'Cannot change your own role or assign an invalid role.',
+            },
+          });
+          return;
+        }
+        const member = state.members.find((m) => m.userId === targetUserId);
+        if (member) {
+          member.roleKey = roleKey;
+          member.roleName = DEMO_ROLE_NAMES[roleKey] ?? 'Member';
+        }
+        res.status(200).json(buildOverviewSafe(state, orgMemberMatch[1]));
+        return;
+      }
+
+      if (orgMemberMatch && method === 'DELETE') {
+        const targetUserId = orgMemberMatch[2];
+        if (targetUserId === principal.userId) {
+          res.status(400).json({
+            error: { code: 'VALIDATION_ERROR', message: 'You cannot remove yourself from the organization.' },
+          });
+          return;
+        }
+        state.members = state.members.filter((m) => m.userId !== targetUserId);
+        state.workspaceMembers = state.workspaceMembers.filter((wm) => wm.userId !== targetUserId);
+        res.status(200).json(buildOverviewSafe(state, orgMemberMatch[1]));
+        return;
+      }
+
+      // --- Organization Invitations Create & Revoke (Demo Sandbox) ---
+      const orgInviteMatch = path.match(/^\/organizations\/([^/]+)\/invitations$/);
+      if (orgInviteMatch && method === 'POST') {
+        const body = req.body as { email?: string; roleKey?: string; workspaceId?: string | null };
+        const email = (body.email ?? '').trim().toLowerCase();
+        const roleKey =
+          body.roleKey && ['admin', 'analyst', 'member', 'viewer'].includes(body.roleKey)
+            ? body.roleKey
+            : 'member';
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          res.status(400).json({
+            error: { code: 'VALIDATION_ERROR', message: 'Enter a valid email address to invite.' },
+          });
+          return;
+        }
+        const now = nowIso();
+        const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+        const invId = crypto.randomUUID();
+        state.invitations.unshift({
+          id: invId,
+          organizationId: orgInviteMatch[1],
+          workspaceId: body.workspaceId ?? null,
+          email,
+          roleKey,
+          roleName: DEMO_ROLE_NAMES[roleKey] ?? 'Member',
+          status: 'pending',
+          expiresAt,
+          createdAt: now,
+        });
+        const proto = isHttpsReq(req) ? 'https' : 'http';
+        const host = req.get('host') || 'one.slateai.dev';
+        const demoToken = `demo_${crypto.randomBytes(12).toString('hex')}`;
+        res.status(201).json({
+          invitation: {
+            id: invId,
+            organization_id: orgInviteMatch[1],
+            workspace_id: body.workspaceId ?? null,
+            email,
+            role_key: roleKey,
+            status: 'pending',
+            expires_at: expiresAt,
+          },
+          inviteUrl: `${proto}://${host}/invite/${demoToken}`,
+          overview: buildOverviewSafe(state, orgInviteMatch[1]),
+        });
+        return;
+      }
+
+      const revokeInviteMatch = path.match(/^\/invitations\/([^/]+)$/);
+      if (revokeInviteMatch && method === 'DELETE') {
+        state.invitations = state.invitations.filter((inv) => inv.id !== revokeInviteMatch[1]);
+        res.status(200).json(buildOverviewSafe(state, state.activeOrganizationId));
+        return;
+      }
+
+      const previewInviteMatch = path.match(/^\/invitations\/preview\/([^/]+)$/);
+      if (previewInviteMatch && method === 'GET') {
+        const activeOrg =
+          state.organizations.find((o) => o.id === state.activeOrganizationId) ??
+          state.organizations[0];
+        res.status(200).json({
+          preview: {
+            organization_name: activeOrg.name,
+            workspace_name: state.workspaces[0]?.name ?? null,
+            role_name: 'Member',
+            role_key: 'member',
+            invited_email_masked: 'demo***@slateai.demo',
+            status: 'pending',
+            expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+          },
+        });
+        return;
+      }
+
+      if (method === 'POST' && path === '/invitations/accept') {
+        res.status(200).json({
+          accepted: {
+            organization_id: state.activeOrganizationId,
+            workspace_id: state.activeWorkspaceId,
+          },
+          session: buildReviewSessionBootstrap(principal),
+        });
         return;
       }
 
@@ -2910,7 +3118,12 @@ export function registerReviewModeRoutes(app: Express): void {
       const demoDataMatch = path.match(/^\/organizations\/([^/]+)\/demo-data$/);
       if (demoDataMatch && (method === 'POST' || method === 'DELETE')) {
         if (method === 'POST') {
-          sandboxState = buildReviewSandbox(principal);
+          const fresh = buildReviewSandbox(principal);
+          if (principal.scope === 'demo') {
+            demoSandboxes.set(principal.tokenId, fresh);
+          } else {
+            sandboxState = fresh;
+          }
         }
         res
           .status(200)
@@ -4243,7 +4456,15 @@ export function registerReviewModeRoutes(app: Express): void {
         if (handled) return;
       }
 
-      next();
+      // Fail closed: an authenticated demo/review sandbox session MUST NEVER fall through
+      // to real Supabase API routes or touch live tenant data.
+      res.status(404).json({
+        error: {
+          code: 'SANDBOX_ROUTE_NOT_AVAILABLE',
+          message: 'This action is not available inside the isolated interactive demo session.',
+        },
+      });
+      return;
     } catch (err) {
       res.status(500).json({
         error: {

@@ -38,7 +38,7 @@ import {
   PendingApprovalsWidget,
 } from '../widgets/CommandCenterWidgets';
 import { DashboardWidget, DevDemoTag } from '../widgets/DashboardWidget';
-import { OrganizationAdminWorkspace } from '../admin/OrganizationAdminWorkspace';
+import { OrganizationAdminWorkspace, type OrgAdminTab } from '../admin/OrganizationAdminWorkspace';
 import { PlatformSuperAdminWorkspace } from '../admin/PlatformSuperAdminWorkspace';
 import { AiAgentsWorkspace } from '../agents/AiAgentsWorkspace';
 import { AskSlateWorkspace } from '../ask-slate/AskSlateWorkspace';
@@ -207,10 +207,11 @@ function TasksView({
 
       {error && <FeedbackBanner variant="error" message={error} />}
 
-      {canCreateTask && workspaceId && (
+      {canCreateTask && workspaceId ? (
         <form
+          id="create-task-form"
           onSubmit={handleCreate}
-          className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#13161B]"
+          className="scroll-mt-20 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#13161B]"
         >
           <div className="flex flex-wrap items-end gap-3">
             <div className="min-w-[220px] flex-1 space-y-1">
@@ -224,7 +225,7 @@ function TasksView({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Review vendor SOC 2 report in Slate Vault"
-                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-base sm:text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               />
             </div>
 
@@ -282,6 +283,11 @@ function TasksView({
             </button>
           </div>
         </form>
+      ) : (
+        <FeedbackBanner
+          variant="info"
+          message="Your current role has read-only access to workspace tasks. Contact an organization Owner or Admin if you need permission to create or update tasks."
+        />
       )}
 
       <DashboardWidget
@@ -363,8 +369,28 @@ function TasksView({
 /* Main Section Dispatcher                                                    */
 /* -------------------------------------------------------------------------- */
 
+const VALID_ORG_ADMIN_TABS: ReadonlySet<OrgAdminTab> = new Set([
+  'subscription',
+  'usage',
+  'members',
+  'teams',
+  'roles',
+  'workspaces',
+  'integrations',
+  'audit',
+]);
+
+function resolveOrgAdminTab(requested: string | null | undefined, fallback: OrgAdminTab): OrgAdminTab {
+  if (requested && VALID_ORG_ADMIN_TABS.has(requested as OrgAdminTab)) {
+    return requested as OrgAdminTab;
+  }
+  return fallback;
+}
+
 export function SectionView({
   route,
+  requestedTab,
+  navigationId,
   organizationId,
   organizationName,
   workspaceId,
@@ -390,6 +416,8 @@ export function SectionView({
   onSelectWorkspace,
 }: {
   route: NavRouteItem;
+  requestedTab?: string | null;
+  navigationId?: number;
   organizationId: string;
   organizationName: string;
   workspaceId: string | null;
@@ -422,6 +450,7 @@ export function SectionView({
           workspaceName={workspaceName}
           currentUserId={currentUserId}
           permissions={permissions}
+          navigationId={navigationId}
           onWorkspaceMutated={onTaskChanged}
         />
       );
@@ -581,7 +610,7 @@ export function SectionView({
       return (
         <OrganizationAdminWorkspace
           key="integrations"
-          initialTab="integrations"
+          initialTab={resolveOrgAdminTab(requestedTab, 'integrations')}
           overview={overview}
           currentUserId={currentUserId}
           activeWorkspaceId={workspaceId}
@@ -598,7 +627,7 @@ export function SectionView({
       return (
         <OrganizationAdminWorkspace
           key="billing"
-          initialTab="subscription"
+          initialTab={resolveOrgAdminTab(requestedTab, 'subscription')}
           overview={overview}
           currentUserId={currentUserId}
           activeWorkspaceId={workspaceId}
@@ -615,7 +644,7 @@ export function SectionView({
       return (
         <OrganizationAdminWorkspace
           key="settings"
-          initialTab="members"
+          initialTab={resolveOrgAdminTab(requestedTab, 'members')}
           overview={overview}
           currentUserId={currentUserId}
           activeWorkspaceId={workspaceId}

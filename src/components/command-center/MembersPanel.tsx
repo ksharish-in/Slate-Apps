@@ -180,10 +180,11 @@ export function MembersPanel({
       )}
 
       {/* Invite User Form */}
-      {canInvite && (
+      {canInvite ? (
         <form
+          id="invite-member"
           onSubmit={handleSendInvite}
-          className="rounded-lg border border-zinc-200 bg-white p-5 space-y-4 dark:border-zinc-800 dark:bg-[#13161B]"
+          className="scroll-mt-20 rounded-lg border border-zinc-200 bg-white p-5 space-y-4 dark:border-zinc-800 dark:bg-[#13161B]"
         >
           <div className="flex items-center gap-2 text-sm font-semibold text-zinc-950 dark:text-zinc-100">
             <MailPlus className="h-4 w-4 text-zinc-600 dark:text-zinc-400" aria-hidden="true" />
@@ -202,7 +203,7 @@ export function MembersPanel({
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
                 placeholder="teammate@company.com"
-                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none focus:ring-2 focus:ring-[#86BC25]/25 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-base sm:text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none focus:ring-2 focus:ring-[#86BC25]/25 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               />
             </div>
 
@@ -214,7 +215,7 @@ export function MembersPanel({
                 id="invite-role"
                 value={inviteRole}
                 onChange={(e) => setInviteRole(e.target.value as InvitableRole)}
-                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-base sm:text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               >
                 {isOwner && <option value="admin">Admin</option>}
                 <option value="analyst">Analyst</option>
@@ -231,7 +232,7 @@ export function MembersPanel({
                 id="invite-ws"
                 value={inviteWorkspaceId}
                 onChange={(e) => setInviteWorkspaceId(e.target.value)}
-                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                className="h-9 w-full rounded-md border border-zinc-300 bg-white px-3 text-base sm:text-sm text-zinc-900 focus:border-[#86BC25] focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               >
                 <option value="">Organization only</option>
                 {overview.workspaces.map((ws) => (
@@ -257,6 +258,11 @@ export function MembersPanel({
             </button>
           </div>
         </form>
+      ) : (
+        <FeedbackBanner
+          variant="info"
+          message={`Your current role (${overview.organization.roleName}) can view active members but cannot invite new members or modify roles. Contact an organization Owner or Admin to manage invitations.`}
+        />
       )}
 
       {/* Active Members Table */}

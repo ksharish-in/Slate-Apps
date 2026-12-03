@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { createAdminSupabaseClient } from '../lib/supabase/admin';
 import {
   requireAuthenticatedUser,
   requireOrganizationAccess,
@@ -38,6 +39,7 @@ import { sanitizeInternalRedirect, slugifyName } from '../lib/supabase/slug';
 import {
   assertValidUuid,
   createSupabaseForExpress,
+  createTokenScopedSupabaseClient,
   csrfOriginGuard,
   extractSupabaseBearerToken,
   isGoogleOAuthConfigured,
@@ -59,6 +61,7 @@ import { registerVerifyRoutes } from './verify-routes';
 import { loadCommandCenterData, searchWorkspaceRecords } from './command-center';
 import {
   buildReviewSessionBootstrap,
+  clearSandboxSessionCookie,
   getReviewAccessStatus,
   isDemoAccessEnabled,
   registerReviewModeRoutes,
@@ -96,10 +99,21 @@ const verifyOtpSchema = z.object({
   token: z
     .string()
     .trim()
-    .regex(/^\d{6,8}$/, 'Enter the 6-digit verification code sent to your email.'),
+    .regex(/^\d{6,8}$/, 'Enter the verification code sent to your email.'),
   fullName: z.string().trim().min(2).max(120).optional(),
   intent: z.enum(['login', 'signup']).default('login'),
+  next: z.string().trim().max(500).optional(),
 });
+
+function buildDefaultOwnerOrgName(fullName: string | null | undefined, email: string): string {
+  const cleanName = (fullName ?? '').trim();
+  if (cleanName.length >= 2) {
+    return `${cleanName}'s Organization`.slice(0, 110);
+  }
+  const localPart = email.split('@')[0]?.replace(/[^a-zA-Z0-9]+/g, ' ').trim() || 'Slate';
+  const title = localPart.charAt(0).toUpperCase() + localPart.slice(1);
+  return `${title} Organization`.slice(0, 110);
+}
 
 const createTaskSchema = z.object({
   workspaceId: z.string().uuid(),
@@ -437,7 +451,11 @@ export function createApiApp(): Express {
           });
         }
 
-        const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        clearSandboxSessionCookie(req, res);
+        const authedClient = sessionAccessToken
+          ? createTokenScopedSupabaseClient(sessionAccessToken)
+          : supabase;
+        const bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
         res.status(200).json({
           session: {
             ...bootstrap,
@@ -564,6 +582,9 @@ export function createApiApp(): Express {
       }
 
       const requiresEmailVerification = !data.session;
+      if (data.session) {
+        clearSandboxSessionCookie(req, res);
+      }
       const bootstrap = data.session
         ? {
             ...(await buildSessionBootstrap(supabase, isGoogleOAuthConfigured())),
@@ -613,7 +634,11 @@ export function createApiApp(): Express {
         });
       }
 
-      const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      clearSandboxSessionCookie(req, res);
+      const authedClient = data.session?.access_token
+        ? createTokenScopedSupabaseClient(data.session.access_token)
+        : supabase;
+      const bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
       res.status(200).json({
         ...bootstrap,
         accessToken: data.session?.access_token ?? null,
@@ -674,7 +699,7 @@ export function createApiApp(): Express {
       res.status(200).json({
         ok: true,
         email: input.email,
-        message: `We sent a 6-digit verification code to ${input.email}.`,
+        message: `We sent a verification code to ${input.email}.`,
       });
     } catch (err) {
       sendApiError(res, err);
@@ -690,7 +715,10 @@ export function createApiApp(): Express {
       const tryTypes: Array<'email' | 'signup' | 'magiclink'> =
         input.intent === 'signup' ? ['email', 'signup', 'magiclink'] : ['email', 'magiclink', 'signup'];
 
-      let verifiedData: { session: { access_token: string } | null; user: { id: string } | null } | null = null;
+      let verifiedData: {
+        session: { access_token: string } | null;
+        user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> } | null;
+      } | null = null;
       let lastError: { message?: string; status?: number } | null = null;
 
       for (const otpType of tryTypes) {
@@ -707,7 +735,7 @@ export function createApiApp(): Express {
         lastError = error;
       }
 
-      if (lastError || !verifiedData?.session) {
+      if (lastError || !verifiedData?.session?.access_token || !verifiedData.user?.id) {
         const msg = lastError?.message ?? '';
         if (lastError?.status === 429 || /rate limit/i.test(msg)) {
           throw new SupabaseFoundationError({
@@ -724,18 +752,108 @@ export function createApiApp(): Express {
         });
       }
 
-      if (input.fullName && verifiedData.user?.id) {
-        await supabase.auth.updateUser({ data: { full_name: input.fullName } }).catch(() => {});
-        await supabase
-          .from('profiles')
-          .update({ full_name: input.fullName })
-          .eq('id', verifiedData.user.id);
+      const accessToken = verifiedData.session.access_token;
+      const userId = verifiedData.user.id;
+      const resolvedEmail = verifiedData.user.email ?? input.email;
+      const metaFullName =
+        typeof verifiedData.user.user_metadata?.full_name === 'string'
+          ? verifiedData.user.user_metadata.full_name.trim()
+          : undefined;
+      const effectiveFullName = input.fullName || metaFullName;
+
+      // Use a freshly verified JWT-scoped client so all PostgREST queries and RPCs run as `authenticated`
+      const authedClient = createTokenScopedSupabaseClient(accessToken);
+
+      if (input.fullName) {
+        await authedClient.auth.updateUser({ data: { full_name: input.fullName } }).catch(() => {});
       }
 
-      const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      // Ensure a profiles row exists and reflects full_name without hitting RLS edge cases
+      if (getSupabaseConfigStatus().adminReady) {
+        try {
+          const adminClient = createAdminSupabaseClient();
+          const { data: existingProfile } = await adminClient
+            .from('profiles')
+            .select('id, full_name')
+            .eq('id', userId)
+            .maybeSingle();
+
+          if (!existingProfile) {
+            await adminClient.from('profiles').insert({
+              id: userId,
+              email: resolvedEmail,
+              full_name: effectiveFullName ?? null,
+            });
+          } else if (effectiveFullName && existingProfile.full_name !== effectiveFullName) {
+            await adminClient
+              .from('profiles')
+              .update({ full_name: effectiveFullName })
+              .eq('id', userId);
+          }
+        } catch {
+          // Non-fatal: continue with authenticated session bootstrap
+        }
+      } else if (effectiveFullName) {
+        await authedClient
+          .from('profiles')
+          .update({ full_name: effectiveFullName })
+          .eq('id', userId);
+      }
+
+      clearSandboxSessionCookie(req, res);
+
+      let bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
+
+      // Check whether this user is signing in/up to accept an organization invitation.
+      // Invited members should join the invited organization with their assigned role
+      // rather than being auto-provisioned into an unrelated personal Owner org.
+      const isJoiningViaInvite = Boolean(input.next && input.next.startsWith('/invite/'));
+      let hasPendingInvitation = isJoiningViaInvite;
+      if (!hasPendingInvitation && bootstrap.authenticated && bootstrap.organizations.length === 0 && getSupabaseConfigStatus().adminReady) {
+        try {
+          const adminClient = createAdminSupabaseClient();
+          const { data: pendingInvite } = await adminClient
+            .from('invitations')
+            .select('id')
+            .ilike('email', resolvedEmail)
+            .eq('status', 'pending')
+            .gt('expires_at', new Date().toISOString())
+            .limit(1)
+            .maybeSingle();
+          if (pendingInvite) {
+            hasPendingInvitation = true;
+          }
+        } catch {
+          // Non-fatal: continue with default provisioning
+        }
+      }
+
+      // Automatically provision an organization & default workspace with full Owner privileges
+      // for every newly registered self-serve user who does not belong to an organization yet
+      // and is not accepting an existing team invitation.
+      if (bootstrap.authenticated && bootstrap.organizations.length === 0 && !hasPendingInvitation) {
+        try {
+          const defaultOrgName = buildDefaultOwnerOrgName(
+            effectiveFullName ?? bootstrap.user?.fullName,
+            resolvedEmail,
+          );
+          const { error: provisionErr } = await authedClient.rpc('create_organization_with_owner', {
+            p_name: defaultOrgName,
+            p_slug: slugifyName(defaultOrgName),
+            p_account_type: 'business',
+            p_workspace_name: 'General',
+          });
+          if (!provisionErr) {
+            bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
+          }
+        } catch {
+          // Non-fatal fallback: user remains authenticated and can complete /onboarding
+        }
+      }
+
       res.status(200).json({
         ...bootstrap,
-        accessToken: verifiedData.session.access_token ?? null,
+        accessToken,
         demoAccessEnabled: isDemoAccessEnabled(),
         isDemoSession: false,
       });
@@ -746,6 +864,7 @@ export function createApiApp(): Express {
 
   app.post('/api/auth/logout', requireSupabaseConfigured, async (req: Request, res: Response) => {
     try {
+      clearSandboxSessionCookie(req, res);
       const supabase = createSupabaseForExpress(req, res);
       await supabase.auth.signOut();
       res.status(200).json({ ok: true });
@@ -1226,6 +1345,8 @@ export function createApiApp(): Express {
           });
         }
 
+        await requireOrganizationPermission(supabase, ws.organization_id, 'workspace.manage');
+
         const { error } = await supabase.rpc('manage_workspace_member', {
           p_workspace_id: workspaceId,
           p_target_user_id: input.userId,
@@ -1266,6 +1387,8 @@ export function createApiApp(): Express {
           });
         }
 
+        await requireOrganizationPermission(supabase, ws.organization_id, 'workspace.manage');
+
         const { error } = await supabase.rpc('remove_workspace_member', {
           p_workspace_id: workspaceId,
           p_target_user_id: targetUserId,
@@ -1293,7 +1416,19 @@ export function createApiApp(): Express {
         const input = parseBody(createInvitationSchema, req.body);
         const supabase = createSupabaseForExpress(req, res);
 
-        await requireOrganizationAccess(supabase, { organizationId: orgId }, ['owner', 'admin']);
+        const access = await requireOrganizationAccess(supabase, { organizationId: orgId }, [
+          'owner',
+          'admin',
+        ]);
+        await requireOrganizationPermission(supabase, orgId, 'members.invite');
+
+        if (access.membership.roleKey !== 'owner' && input.roleKey === 'admin') {
+          throw new SupabaseFoundationError({
+            code: 'FORBIDDEN',
+            message: 'Only organization owners can invite administrators.',
+            publicMessage: 'Only organization owners can invite administrators.',
+          });
+        }
 
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
@@ -1348,6 +1483,8 @@ export function createApiApp(): Express {
             message: 'Invitation not found.',
           });
         }
+
+        await requireOrganizationPermission(supabase, inv.organization_id, 'members.invite');
 
         const { error } = await supabase.rpc('revoke_organization_invitation', {
           p_invitation_id: invitationId,

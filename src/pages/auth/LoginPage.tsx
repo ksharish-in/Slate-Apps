@@ -155,6 +155,7 @@ export function LoginPage() {
         email: email.trim().toLowerCase(),
         token,
         intent: 'login',
+        next: nextParam ?? undefined,
       });
       setSupabaseAuthToken(nextSession.accessToken ?? null);
       applySession(nextSession);
@@ -198,7 +199,11 @@ export function LoginPage() {
     setDemoInlineOpen(true);
   };
 
-  const handleDemoSubmit = async (payload: { fullName: string; email: string }) => {
+  const handleDemoSubmit = async (payload: {
+    fullName: string;
+    email: string;
+    acceptedSampleDataNotice: boolean;
+  }) => {
     setDemoError(null);
     setDemoLoading(true);
     try {
@@ -206,10 +211,11 @@ export function LoginPage() {
         fullName: payload.fullName,
         email: payload.email,
         source: 'login_interactive_demo',
+        acceptedSampleDataNotice: payload.acceptedSampleDataNotice,
       });
       setReviewAuthToken(token);
       applySession(nextSession);
-      redirectAfterAuth(nextSession);
+      navigate('/command-center', { replace: true });
     } catch (err) {
       setDemoError(
         err instanceof ClientApiError

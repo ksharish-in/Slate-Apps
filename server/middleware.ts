@@ -9,7 +9,7 @@ import {
   serializeCookieHeader,
   type CookieOptions,
 } from '@supabase/ssr';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getPublicSupabaseEnv, getSupabaseConfigStatus } from '../lib/supabase/env';
 import { SupabaseFoundationError, toSafeErrorPayload } from '../lib/supabase/errors';
 import type { Database } from '../lib/supabase/types';
@@ -131,6 +131,19 @@ export function createSupabaseForExpress(
             : [];
 
         for (const { name, value, options } of cookiesToSet) {
+          // Keep in-memory cookie jar synchronized so subsequent queries in the same request
+          // immediately authenticate with the newly minted Supabase session cookie.
+          const existingIdx = parsedCookies.findIndex((c) => c.name === name);
+          if (!value || options?.maxAge === 0) {
+            if (existingIdx >= 0) {
+              parsedCookies.splice(existingIdx, 1);
+            }
+          } else if (existingIdx >= 0) {
+            parsedCookies[existingIdx].value = value;
+          } else {
+            parsedCookies.push({ name, value });
+          }
+
           const cookieOpts: CookieOptions = {
             ...options,
             httpOnly: true,
@@ -167,6 +180,35 @@ export function createSupabaseForExpress(
       return originalGetUser(bearerJwt);
     }) as typeof client.auth.getUser;
   }
+
+  return client;
+}
+
+/**
+ * Creates a strictly RLS-scoped Supabase client authenticated with a freshly verified
+ * user access token (used inside auth endpoints right after verifyOtp/login/signup so
+ * PostgREST queries and SECURITY DEFINER RPCs immediately execute as `authenticated`).
+ */
+export function createTokenScopedSupabaseClient(
+  accessToken: string,
+): SupabaseClient<Database> {
+  const { url, publishableKey } = getPublicSupabaseEnv();
+  const client = createClient<Database>(url, publishableKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  });
+
+  const originalGetUser = client.auth.getUser.bind(client.auth);
+  client.auth.getUser = (async (jwt?: string) =>
+    originalGetUser(jwt ?? accessToken)) as typeof client.auth.getUser;
 
   return client;
 }

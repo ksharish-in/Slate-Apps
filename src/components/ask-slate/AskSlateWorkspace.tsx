@@ -578,12 +578,14 @@ export function AskSlateWorkspace({
   workspaceName,
   currentUserId,
   permissions,
+  navigationId,
   onWorkspaceMutated,
 }: {
   organizationName: string;
   workspaceName: string;
   currentUserId: string;
   permissions: ReadonlyArray<string>;
+  navigationId?: number;
   onWorkspaceMutated: () => Promise<void>;
 }) {
   const [status, setStatus] = useState<AiStatusResponse | null>(null);
@@ -617,6 +619,8 @@ export function AskSlateWorkspace({
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const threadContainerRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const userScrolledUpRef = useRef(false);
 
   // Smooth line-by-line progressive reveal engine refs
@@ -838,6 +842,32 @@ export function AskSlateWorkspace({
       abortControllerRef.current?.abort();
     };
   }, [organizationName, workspaceName, loadConversation, clearRevealTimer]);
+
+  const scrollToPromptInput = useCallback((shouldFocusDesktop = false) => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    composer.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    if (shouldFocusDesktop && typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      window.setTimeout(() => {
+        promptTextareaRef.current?.focus({ preventScroll: true });
+      }, 280);
+    }
+  }, []);
+
+  // By default on entering Ask Slate (or re-selecting Ask Slate in nav), smoothly guide
+  // the user straight to the prompt input entry point — especially helpful on mobile & tablet
+  // where the conversations list stacks above the chat panel.
+  useEffect(() => {
+    if (rightPanel !== 'chat') return;
+    const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
+    const timer = window.setTimeout(
+      () => {
+        scrollToPromptInput(!isCompactViewport);
+      },
+      loadingInit ? 180 : 120,
+    );
+    return () => window.clearTimeout(timer);
+  }, [loadingInit, navigationId, rightPanel, scrollToPromptInput]);
 
   // Keep ONLY the internal chat thread scrolled gently when streaming (never hijacking window scroll)
   useEffect(() => {
@@ -1763,7 +1793,11 @@ export function AskSlateWorkspace({
               </div>
 
               {/* Composer */}
-              <div className="border-t border-zinc-200 p-3.5 dark:border-zinc-800">
+              <div
+                id="ask-slate-input"
+                ref={composerRef}
+                className="scroll-mb-6 border-t border-zinc-200 p-3.5 dark:border-zinc-800"
+              >
                 {attachments.length > 0 && (
                   <div className="mb-2.5 flex flex-wrap gap-1.5">
                     {attachments.map((att, idx) => (
@@ -1812,6 +1846,7 @@ export function AskSlateWorkspace({
                   </button>
 
                   <textarea
+                    ref={promptTextareaRef}
                     value={draftInput}
                     onChange={(e) => setDraftInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -1823,7 +1858,7 @@ export function AskSlateWorkspace({
                     rows={2}
                     disabled={sending || migrationPending}
                     placeholder="Ask about workspace briefings, alerts, documents, approvals, or propose an action..."
-                    className="min-h-[42px] max-h-36 min-w-0 flex-1 resize-y rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#86BC25] focus:outline-none focus:ring-2 focus:ring-[#86BC25]/20 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className="min-h-[42px] max-h-36 min-w-0 flex-1 resize-y rounded-md border border-zinc-300 bg-white px-3 py-2 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[#86BC25] focus:outline-none focus:ring-2 focus:ring-[#86BC25]/20 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
 
                   {sending ? (

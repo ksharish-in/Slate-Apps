@@ -770,7 +770,30 @@ export async function handleBrowserSupabaseFallback<T>(
       await supabase.from('profiles').update({ full_name: fullName }).eq('id', userId);
     }
 
-    const bootstrap = await buildBrowserSessionBootstrap();
+    let bootstrap = await buildBrowserSessionBootstrap();
+    const nextPath = typeof body.next === 'string' ? body.next : '';
+    const isJoiningViaInvite = nextPath.startsWith('/invite/');
+    if (bootstrap.authenticated && bootstrap.organizations.length === 0 && !isJoiningViaInvite) {
+      try {
+        const cleanName = (fullName ?? bootstrap.user?.fullName ?? '').trim();
+        const orgName =
+          cleanName.length >= 2
+            ? `${cleanName}'s Organization`.slice(0, 110)
+            : `${(email.split('@')[0] || 'Slate').replace(/[^a-zA-Z0-9]+/g, ' ').trim()} Organization`.slice(0, 110);
+        const { error: provisionErr } = await supabase.rpc('create_organization_with_owner', {
+          p_name: orgName,
+          p_slug: slugifyName(orgName),
+          p_account_type: 'business',
+          p_workspace_name: 'General',
+        });
+        if (!provisionErr) {
+          bootstrap = await buildBrowserSessionBootstrap();
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
     return {
       ...bootstrap,
       accessToken,

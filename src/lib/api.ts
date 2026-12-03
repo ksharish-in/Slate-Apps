@@ -600,6 +600,7 @@ export const slateApi = {
     token: string;
     fullName?: string;
     intent?: 'login' | 'signup';
+    next?: string;
   }): Promise<LoginResponse> =>
     apiRequest<LoginResponse>('/api/auth/otp/verify', {
       method: 'POST',
@@ -640,11 +641,17 @@ export const slateApi = {
       body: JSON.stringify(payload),
     }),
 
-  loginDemo: async (payload: { fullName: string; email: string; source?: string }) => {
+  loginDemo: async (payload: {
+    fullName: string;
+    email: string;
+    source?: string;
+    acceptedSampleDataNotice?: boolean;
+  }) => {
     const cleanPayload = {
       fullName: payload.fullName.trim(),
       email: payload.email.trim().toLowerCase(),
       source: payload.source?.trim() || 'interactive_demo',
+      acceptedSampleDataNotice: payload.acceptedSampleDataNotice ?? true,
     };
     try {
       return await apiRequest<{

@@ -3170,6 +3170,129 @@ export function handleStaticDemoRequest<T>(path: string, init: RequestInit = {})
   if (/^\/api\/organizations\/[^/]+\/overview$/.test(cleanPath)) {
     return s.overview as T;
   }
+  if (/^\/api\/organizations\/[^/]+\/workspaces$/.test(cleanPath) && method === 'POST') {
+    const name = String(body.name ?? '').trim();
+    if (name.length >= 2) {
+      s.overview.workspaces = [
+        ...s.overview.workspaces,
+        {
+          id: makeId('demo-ws'),
+          organizationId: DEMO_ORG_ID,
+          name,
+          slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'workspace',
+          description: typeof body.description === 'string' ? body.description : null,
+          isDefault: false,
+        },
+      ];
+    }
+    return { overview: s.overview } as T;
+  }
+  const demoRenameWsMatch = cleanPath.match(/^\/api\/workspaces\/([^/]+)$/);
+  if (demoRenameWsMatch && method === 'PATCH') {
+    const ws = s.overview.workspaces.find((w) => w.id === decodeURIComponent(demoRenameWsMatch[1]));
+    if (ws && typeof body.name === 'string' && body.name.trim()) {
+      ws.name = body.name.trim();
+      ws.description = typeof body.description === 'string' ? body.description : ws.description;
+    }
+    return { overview: s.overview } as T;
+  }
+  const demoWsMemberMatch = cleanPath.match(/^\/api\/workspaces\/([^/]+)\/members$/);
+  if (demoWsMemberMatch && method === 'POST') {
+    const wsId = decodeURIComponent(demoWsMemberMatch[1]);
+    const roleKey = typeof body.roleKey === 'string' ? body.roleKey : 'member';
+    const roleName = roleKey.charAt(0).toUpperCase() + roleKey.slice(1);
+    const orgMember = s.overview.members.find((m) => m.userId === body.userId);
+    if (orgMember) {
+      const existing = s.overview.workspaceMembers.find(
+        (wm) => wm.workspaceId === wsId && wm.userId === orgMember.userId,
+      );
+      if (existing) {
+        existing.roleKey = roleKey;
+        existing.roleName = roleName;
+      } else {
+        s.overview.workspaceMembers = [
+          ...s.overview.workspaceMembers,
+          {
+            id: makeId('demo-wm'),
+            workspaceId: wsId,
+            userId: orgMember.userId,
+            email: orgMember.email,
+            fullName: orgMember.fullName,
+            roleKey,
+            roleName,
+          },
+        ];
+      }
+    }
+    return s.overview as T;
+  }
+  const demoWsMemberDelMatch = cleanPath.match(/^\/api\/workspaces\/([^/]+)\/members\/([^/]+)$/);
+  if (demoWsMemberDelMatch && method === 'DELETE') {
+    const wsId = decodeURIComponent(demoWsMemberDelMatch[1]);
+    const userId = decodeURIComponent(demoWsMemberDelMatch[2]);
+    s.overview.workspaceMembers = s.overview.workspaceMembers.filter(
+      (wm) => !(wm.workspaceId === wsId && wm.userId === userId),
+    );
+    return s.overview as T;
+  }
+  const demoOrgMemberMatch = cleanPath.match(/^\/api\/organizations\/[^/]+\/members\/([^/]+)$/);
+  if (demoOrgMemberMatch && method === 'PATCH') {
+    const userId = decodeURIComponent(demoOrgMemberMatch[1]);
+    const roleKey = typeof body.roleKey === 'string' ? body.roleKey : 'member';
+    const member = s.overview.members.find((m) => m.userId === userId);
+    if (member) {
+      member.roleKey = roleKey;
+      member.roleName = roleKey.charAt(0).toUpperCase() + roleKey.slice(1);
+    }
+    return s.overview as T;
+  }
+  if (demoOrgMemberMatch && method === 'DELETE') {
+    const userId = decodeURIComponent(demoOrgMemberMatch[1]);
+    s.overview.members = s.overview.members.filter((m) => m.userId !== userId);
+    s.overview.workspaceMembers = s.overview.workspaceMembers.filter((wm) => wm.userId !== userId);
+    return s.overview as T;
+  }
+  if (/^\/api\/organizations\/[^/]+\/invitations$/.test(cleanPath) && method === 'POST') {
+    const email = String(body.email ?? '').trim().toLowerCase();
+    const roleKey = typeof body.roleKey === 'string' ? body.roleKey : 'member';
+    const roleName = roleKey.charAt(0).toUpperCase() + roleKey.slice(1);
+    const invId = makeId('demo-inv');
+    const expiresAt = daysIso(7);
+    s.overview.invitations = [
+      {
+        id: invId,
+        organizationId: DEMO_ORG_ID,
+        workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : null,
+        email,
+        roleKey,
+        roleName,
+        status: 'pending',
+        expiresAt,
+        createdAt: nowIso(),
+      },
+      ...s.overview.invitations,
+    ];
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://one.slateai.dev';
+    return {
+      invitation: {
+        id: invId,
+        organization_id: DEMO_ORG_ID,
+        workspace_id: typeof body.workspaceId === 'string' ? body.workspaceId : null,
+        email,
+        role_key: roleKey,
+        status: 'pending',
+        expires_at: expiresAt,
+      },
+      inviteUrl: `${origin}/invite/demo_${invId}`,
+      overview: s.overview,
+    } as T;
+  }
+  const demoRevokeInviteMatch = cleanPath.match(/^\/api\/invitations\/([^/]+)$/);
+  if (demoRevokeInviteMatch && method === 'DELETE') {
+    const invId = decodeURIComponent(demoRevokeInviteMatch[1]);
+    s.overview.invitations = s.overview.invitations.filter((inv) => inv.id !== invId);
+    return s.overview as T;
+  }
 
   /* ---- Command Center & Global Search ---- */
   if (/^\/api\/organizations\/[^/]+\/command-center$/.test(cleanPath)) {
@@ -3191,7 +3314,7 @@ export function handleStaticDemoRequest<T>(path: string, init: RequestInit = {})
       }
       for (const t of s.commandCenter.tasks) {
         if (t.title.toLowerCase().includes(q)) {
-          results.push({ id: t.id, type: 'task', title: t.title, subtitle: `${t.priority} • ${t.status}`, targetPath: '/command-center', isDemo: true });
+          results.push({ id: t.id, type: 'task', title: t.title, subtitle: `${t.priority} • ${t.status}`, targetPath: '/command-center/tasks', isDemo: true });
         }
       }
       for (const wf of s.flowWorkflows) {

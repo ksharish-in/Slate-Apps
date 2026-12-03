@@ -88,6 +88,7 @@ export function SignupPage() {
         token,
         fullName: fullName.trim(),
         intent: 'signup',
+        next: nextParam ?? undefined,
       });
       setSupabaseAuthToken(nextSession.accessToken ?? null);
       applySession(nextSession);
@@ -138,7 +139,11 @@ export function SignupPage() {
     setDemoInlineOpen(true);
   };
 
-  const handleDemoSubmit = async (payload: { fullName: string; email: string }) => {
+  const handleDemoSubmit = async (payload: {
+    fullName: string;
+    email: string;
+    acceptedSampleDataNotice: boolean;
+  }) => {
     setDemoError(null);
     setDemoLoading(true);
     try {
@@ -146,14 +151,11 @@ export function SignupPage() {
         fullName: payload.fullName,
         email: payload.email,
         source: 'signup_interactive_demo',
+        acceptedSampleDataNotice: payload.acceptedSampleDataNotice,
       });
       setReviewAuthToken(token);
       applySession(nextSession);
-      const target =
-        nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')
-          ? nextParam
-          : '/command-center';
-      navigate(target, { replace: true });
+      navigate('/command-center', { replace: true });
     } catch (err) {
       setDemoError(
         err instanceof ClientApiError
@@ -190,7 +192,7 @@ export function SignupPage() {
         demoInlineOpen
           ? 'Enter your name and email to open the interactive demo workspace with sample enterprise data.'
           : otpStep
-            ? 'Enter the 6-digit code sent to your inbox to activate your account and open workspace setup.'
+            ? 'Enter the verification code sent to your inbox to activate your account and enter your workspace.'
             : 'Get started in seconds with passwordless email OTP verification — no password to remember.'
       }
       footer={

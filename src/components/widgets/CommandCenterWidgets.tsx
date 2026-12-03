@@ -133,14 +133,24 @@ export function WelcomeSection({
         <p className="text-sm text-zinc-600 dark:text-zinc-400">
           {data?.hasAnyData ? (
             <>
-              <span className="font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
-                {pendingApprovalsCount}
-              </span>{' '}
-              pending {pendingApprovalsCount === 1 ? 'approval' : 'approvals'} and{' '}
-              <span className="font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
-                {openAlertsCount}
-              </span>{' '}
-              open {openAlertsCount === 1 ? 'priority alert' : 'priority alerts'} in this workspace.
+              <button
+                type="button"
+                onClick={() => onNavigate('/command-center/approvals')}
+                className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-4 transition-colors hover:text-[#4B6E10] hover:decoration-[#86BC25] dark:text-zinc-100 dark:decoration-zinc-700 dark:hover:text-[#86BC25]"
+              >
+                <span className="font-mono tabular-nums">{pendingApprovalsCount}</span>{' '}
+                pending {pendingApprovalsCount === 1 ? 'approval' : 'approvals'}
+              </button>{' '}
+              and{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('/command-center/signal')}
+                className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-4 transition-colors hover:text-[#4B6E10] hover:decoration-[#86BC25] dark:text-zinc-100 dark:decoration-zinc-700 dark:hover:text-[#86BC25]"
+              >
+                <span className="font-mono tabular-nums">{openAlertsCount}</span>{' '}
+                open {openAlertsCount === 1 ? 'priority alert' : 'priority alerts'}
+              </button>{' '}
+              in this workspace.
             </>
           ) : (
             'Your tenant workspace is live and isolated via Supabase Row Level Security.'
@@ -203,6 +213,8 @@ export function EmptyOrganizationState({
   workspace,
   allowDevDemoSeed,
   canManageOrg,
+  canInvite = canManageOrg,
+  canCreateTask = true,
   seedingDemo,
   onSeedDemo,
   onNavigate,
@@ -211,6 +223,8 @@ export function EmptyOrganizationState({
   workspace: SessionWorkspaceSummary | null;
   allowDevDemoSeed: boolean;
   canManageOrg: boolean;
+  canInvite?: boolean;
+  canCreateTask?: boolean;
   seedingDemo: boolean;
   onSeedDemo: () => Promise<void>;
   onNavigate: (path: string) => void;
@@ -236,18 +250,26 @@ export function EmptyOrganizationState({
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <Users className="h-4 w-4 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
-              <span>1. Invite your team</span>
+              <span>{canInvite ? '1. Invite your team' : '1. View team & roles'}</span>
             </div>
             <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-              Add analysts, reviewers, or workspace administrators with scoped RBAC roles.
+              {canInvite
+                ? 'Add analysts, reviewers, or workspace administrators with scoped RBAC roles.'
+                : 'View active organization members and your assigned role permissions.'}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('/command-center/settings')}
+            onClick={() =>
+              onNavigate(
+                canInvite
+                  ? '/command-center/settings?tab=members#invite-member'
+                  : '/command-center/settings?tab=members',
+              )
+            }
             className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#4B6E10] hover:underline dark:text-[#86BC25]"
           >
-            <span>Open Settings &amp; Members</span>
+            <span>{canInvite ? 'Open Settings & Invite Members' : 'View Members & Roles'}</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
@@ -256,18 +278,24 @@ export function EmptyOrganizationState({
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <CheckCircle2 className="h-4 w-4 text-zinc-500 dark:text-zinc-400" aria-hidden="true" />
-              <span>2. Create your first task</span>
+              <span>{canCreateTask ? '2. Create your first task' : '2. Review workspace tasks'}</span>
             </div>
             <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-              Track onboarding milestones, source ingestion reviews, or governance checks directly in Supabase.
+              {canCreateTask
+                ? 'Track onboarding milestones, source ingestion reviews, or governance checks directly in Supabase.'
+                : 'Inspect active workspace milestones and governance tasks assigned across your team.'}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('/command-center/tasks')}
+            onClick={() =>
+              onNavigate(
+                canCreateTask ? '/command-center/tasks#create-task-form' : '/command-center/tasks',
+              )
+            }
             className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#4B6E10] hover:underline dark:text-[#86BC25]"
           >
-            <span>Go to Tasks</span>
+            <span>{canCreateTask ? 'Go to Tasks' : 'View Tasks'}</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>

@@ -8,24 +8,40 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 interface RouterContextValue {
   pathname: string;
   search: string;
+  hash: string;
   searchParams: URLSearchParams;
+  navigationId: number;
   navigate: (to: string, options?: { replace?: boolean }) => void;
 }
 
 const RouterContext = createContext<RouterContextValue | null>(null);
 
+function isAskSlatePath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return (
+    normalized === '/command-center/ask' ||
+    normalized === '/command-center/ask-slate' ||
+    normalized === '/ask' ||
+    normalized === '/ask-slate'
+  );
+}
+
 export function RouterProvider({ children }: { children: React.ReactNode }) {
   const [locationState, setLocationState] = useState(() => ({
     pathname: window.location.pathname || '/',
     search: window.location.search || '',
+    hash: window.location.hash || '',
+    navigationId: 0,
   }));
 
   useEffect(() => {
     const onPopState = () => {
-      setLocationState({
+      setLocationState((prev) => ({
         pathname: window.location.pathname || '/',
         search: window.location.search || '',
-      });
+        hash: window.location.hash || '',
+        navigationId: prev.navigationId + 1,
+      }));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -38,18 +54,35 @@ export function RouterProvider({ children }: { children: React.ReactNode }) {
     } else {
       window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
     }
-    setLocationState({
+    setLocationState((prev) => ({
       pathname: url.pathname,
       search: url.search,
-    });
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      hash: url.hash,
+      navigationId: prev.navigationId + 1,
+    }));
+
+    if (url.hash) {
+      const targetId = decodeURIComponent(url.hash.slice(1));
+      window.setTimeout(() => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 90);
+    } else if (!isAskSlatePath(url.pathname)) {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
   }, []);
 
   const value = useMemo<RouterContextValue>(
     () => ({
       pathname: locationState.pathname,
       search: locationState.search,
+      hash: locationState.hash,
       searchParams: new URLSearchParams(locationState.search),
+      navigationId: locationState.navigationId,
       navigate,
     }),
     [locationState, navigate],

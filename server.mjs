@@ -10,6 +10,12 @@ import crypto10 from "node:crypto";
 import express from "express";
 import { z as z22 } from "zod";
 
+// lib/supabase/admin.ts
+import { createClient } from "@supabase/supabase-js";
+
+// lib/supabase/env.ts
+import { z } from "zod";
+
 // lib/supabase/errors.ts
 var SECRET_PATTERNS = [
   /sb_secret_[A-Za-z0-9_\-.]+/gi,
@@ -149,107 +155,7 @@ function toSafeErrorPayload(err) {
   };
 }
 
-// lib/supabase/auth.ts
-async function getVerifiedUser(supabase) {
-  const {
-    data: { user },
-    error
-  } = await supabase.auth.getUser();
-  if (error || !user) {
-    return null;
-  }
-  const { data: profile } = await supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
-  return {
-    user,
-    profile: profile ?? null
-  };
-}
-async function requireAuthenticatedUser(supabase) {
-  const context = await getVerifiedUser(supabase);
-  if (!context) {
-    throw new SupabaseFoundationError({
-      code: "UNAUTHENTICATED",
-      message: "No valid authenticated Supabase user session found."
-    });
-  }
-  return context;
-}
-async function requireOrganizationAccess(supabase, identifier, allowedRoles) {
-  const { user } = await requireAuthenticatedUser(supabase);
-  if (!identifier.organizationId && !identifier.orgSlug) {
-    throw new SupabaseFoundationError({
-      code: "VALIDATION_ERROR",
-      message: "Either organizationId or orgSlug must be provided."
-    });
-  }
-  const orgQuery = supabase.from("organizations").select("*");
-  const { data: organization, error: orgError } = identifier.organizationId ? await orgQuery.eq("id", identifier.organizationId).maybeSingle() : await orgQuery.eq("slug", identifier.orgSlug).maybeSingle();
-  if (orgError) {
-    throw normalizeSupabaseError(orgError);
-  }
-  if (!organization) {
-    throw new SupabaseFoundationError({
-      code: "TENANT_ACCESS_DENIED",
-      message: "Organization does not exist or user is not a member."
-    });
-  }
-  const { data: membership, error: memberError } = await supabase.from("organization_members").select("id, organization_id, user_id, role_id, status, roles!inner(key)").eq("organization_id", organization.id).eq("user_id", user.id).eq("status", "active").maybeSingle();
-  if (memberError) {
-    throw normalizeSupabaseError(memberError);
-  }
-  if (!membership) {
-    throw new SupabaseFoundationError({
-      code: "TENANT_ACCESS_DENIED",
-      message: "Authenticated user does not hold an active membership in this organization."
-    });
-  }
-  const roleJoin = membership.roles;
-  const roleKey = Array.isArray(roleJoin) ? roleJoin[0]?.key : roleJoin?.key;
-  if (!roleKey) {
-    throw new SupabaseFoundationError({
-      code: "FORBIDDEN",
-      message: "Unable to resolve organization role for active member."
-    });
-  }
-  if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(roleKey)) {
-    throw new SupabaseFoundationError({
-      code: "FORBIDDEN",
-      message: `Role "${roleKey}" is not authorized for this operation.`
-    });
-  }
-  return {
-    user,
-    organization,
-    membership: {
-      id: membership.id,
-      organizationId: membership.organization_id,
-      userId: membership.user_id,
-      roleId: membership.role_id,
-      roleKey,
-      status: membership.status
-    }
-  };
-}
-async function requireOrganizationPermission(supabase, organizationId, permissionKey) {
-  const { user } = await requireAuthenticatedUser(supabase);
-  const { data: allowed, error } = await supabase.rpc("user_has_org_permission", {
-    p_organization_id: organizationId,
-    p_permission_key: permissionKey
-  });
-  if (error) {
-    throw normalizeSupabaseError(error);
-  }
-  if (!allowed) {
-    throw new SupabaseFoundationError({
-      code: "FORBIDDEN",
-      message: `Missing required permission "${permissionKey}" in organization.`
-    });
-  }
-  return user;
-}
-
 // lib/supabase/env.ts
-import { z } from "zod";
 var PLACEHOLDER_RE = /(your-project-ref|replace_with|placeholder|example\.com|MY_)/i;
 var SUPABASE_JWT_RE = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 function readJwtRole(token) {
@@ -421,8 +327,134 @@ function getSupabaseConfigStatus(overrideEnv) {
   };
 }
 
+// lib/supabase/admin.ts
+function assertStrictServerOnly() {
+  if (typeof window !== "undefined" || typeof document !== "undefined") {
+    throw new SupabaseFoundationError({
+      code: "SERVER_ONLY_VIOLATION",
+      message: "lib/supabase/admin.ts is strictly server-only and must never be imported or executed in browser code."
+    });
+  }
+}
+assertStrictServerOnly();
+var adminClientSingleton = null;
+function createAdminSupabaseClient() {
+  assertStrictServerOnly();
+  if (adminClientSingleton) {
+    return adminClientSingleton;
+  }
+  const { url, secretKey } = getAdminSupabaseEnv();
+  adminClientSingleton = createClient(url, secretKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+      detectSessionInUrl: false
+    }
+  });
+  return adminClientSingleton;
+}
+
+// lib/supabase/auth.ts
+async function getVerifiedUser(supabase) {
+  const {
+    data: { user },
+    error
+  } = await supabase.auth.getUser();
+  if (error || !user) {
+    return null;
+  }
+  const { data: profile } = await supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
+  return {
+    user,
+    profile: profile ?? null
+  };
+}
+async function requireAuthenticatedUser(supabase) {
+  const context = await getVerifiedUser(supabase);
+  if (!context) {
+    throw new SupabaseFoundationError({
+      code: "UNAUTHENTICATED",
+      message: "No valid authenticated Supabase user session found."
+    });
+  }
+  return context;
+}
+async function requireOrganizationAccess(supabase, identifier, allowedRoles) {
+  const { user } = await requireAuthenticatedUser(supabase);
+  if (!identifier.organizationId && !identifier.orgSlug) {
+    throw new SupabaseFoundationError({
+      code: "VALIDATION_ERROR",
+      message: "Either organizationId or orgSlug must be provided."
+    });
+  }
+  const orgQuery = supabase.from("organizations").select("*");
+  const { data: organization, error: orgError } = identifier.organizationId ? await orgQuery.eq("id", identifier.organizationId).maybeSingle() : await orgQuery.eq("slug", identifier.orgSlug).maybeSingle();
+  if (orgError) {
+    throw normalizeSupabaseError(orgError);
+  }
+  if (!organization) {
+    throw new SupabaseFoundationError({
+      code: "TENANT_ACCESS_DENIED",
+      message: "Organization does not exist or user is not a member."
+    });
+  }
+  const { data: membership, error: memberError } = await supabase.from("organization_members").select("id, organization_id, user_id, role_id, status, roles!inner(key)").eq("organization_id", organization.id).eq("user_id", user.id).eq("status", "active").maybeSingle();
+  if (memberError) {
+    throw normalizeSupabaseError(memberError);
+  }
+  if (!membership) {
+    throw new SupabaseFoundationError({
+      code: "TENANT_ACCESS_DENIED",
+      message: "Authenticated user does not hold an active membership in this organization."
+    });
+  }
+  const roleJoin = membership.roles;
+  const roleKey = Array.isArray(roleJoin) ? roleJoin[0]?.key : roleJoin?.key;
+  if (!roleKey) {
+    throw new SupabaseFoundationError({
+      code: "FORBIDDEN",
+      message: "Unable to resolve organization role for active member."
+    });
+  }
+  if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(roleKey)) {
+    throw new SupabaseFoundationError({
+      code: "FORBIDDEN",
+      message: `Role "${roleKey}" is not authorized for this operation.`
+    });
+  }
+  return {
+    user,
+    organization,
+    membership: {
+      id: membership.id,
+      organizationId: membership.organization_id,
+      userId: membership.user_id,
+      roleId: membership.role_id,
+      roleKey,
+      status: membership.status
+    }
+  };
+}
+async function requireOrganizationPermission(supabase, organizationId, permissionKey) {
+  const { user } = await requireAuthenticatedUser(supabase);
+  const { data: allowed, error } = await supabase.rpc("user_has_org_permission", {
+    p_organization_id: organizationId,
+    p_permission_key: permissionKey
+  });
+  if (error) {
+    throw normalizeSupabaseError(error);
+  }
+  if (!allowed) {
+    throw new SupabaseFoundationError({
+      code: "FORBIDDEN",
+      message: `Missing required permission "${permissionKey}" in organization.`
+    });
+  }
+  return user;
+}
+
 // lib/supabase/health.ts
-import { createClient } from "@supabase/supabase-js";
+import { createClient as createClient2 } from "@supabase/supabase-js";
 var CORE_SCHEMA_TABLES = [
   "roles",
   "profiles",
@@ -482,7 +514,7 @@ async function checkSupabaseHealth(options) {
     if (!authOk) {
       failureReason = `Auth endpoint returned HTTP ${authRes.status}.`;
     }
-    const client = createClient(url, publishableKey, {
+    const client = createClient2(url, publishableKey, {
       auth: { persistSession: false, autoRefreshToken: false },
       global: {
         fetch: (input, init) => fetch(input, { ...init, signal: controller.signal })
@@ -498,7 +530,7 @@ async function checkSupabaseHealth(options) {
     if (dbOk && configStatus.adminReady) {
       try {
         const { secretKey } = getAdminSupabaseEnv(options?.env);
-        const adminClient = createClient(url, secretKey, {
+        const adminClient = createClient2(url, secretKey, {
           auth: { persistSession: false, autoRefreshToken: false },
           global: {
             fetch: (input, init) => fetch(input, { ...init, signal: controller.signal })
@@ -640,6 +672,7 @@ import {
   parseCookieHeader,
   serializeCookieHeader
 } from "@supabase/ssr";
+import { createClient as createClient3 } from "@supabase/supabase-js";
 var UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function isHttpsRequest(req) {
   const forwardedProto = req.headers["x-forwarded-proto"];
@@ -714,6 +747,16 @@ function createSupabaseForExpress(req, res) {
         const existing = res.getHeader("Set-Cookie");
         const nextCookies = Array.isArray(existing) ? existing.map(String) : existing ? [String(existing)] : [];
         for (const { name, value, options } of cookiesToSet) {
+          const existingIdx = parsedCookies.findIndex((c) => c.name === name);
+          if (!value || options?.maxAge === 0) {
+            if (existingIdx >= 0) {
+              parsedCookies.splice(existingIdx, 1);
+            }
+          } else if (existingIdx >= 0) {
+            parsedCookies[existingIdx].value = value;
+          } else {
+            parsedCookies.push({ name, value });
+          }
           const cookieOpts = {
             ...options,
             httpOnly: true,
@@ -748,6 +791,24 @@ function createSupabaseForExpress(req, res) {
       return originalGetUser(bearerJwt);
     });
   }
+  return client;
+}
+function createTokenScopedSupabaseClient(accessToken) {
+  const { url, publishableKey } = getPublicSupabaseEnv();
+  const client = createClient3(url, publishableKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false
+    },
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`
+      }
+    }
+  });
+  const originalGetUser = client.auth.getUser.bind(client.auth);
+  client.auth.getUser = (async (jwt) => originalGetUser(jwt ?? accessToken));
   return client;
 }
 function csrfOriginGuard(req, res, next) {
@@ -6045,34 +6106,6 @@ async function createWorkspaceNotification(params) {
     });
   } catch {
   }
-}
-
-// lib/supabase/admin.ts
-import { createClient as createClient2 } from "@supabase/supabase-js";
-function assertStrictServerOnly() {
-  if (typeof window !== "undefined" || typeof document !== "undefined") {
-    throw new SupabaseFoundationError({
-      code: "SERVER_ONLY_VIOLATION",
-      message: "lib/supabase/admin.ts is strictly server-only and must never be imported or executed in browser code."
-    });
-  }
-}
-assertStrictServerOnly();
-var adminClientSingleton = null;
-function createAdminSupabaseClient() {
-  assertStrictServerOnly();
-  if (adminClientSingleton) {
-    return adminClientSingleton;
-  }
-  const { url, secretKey } = getAdminSupabaseEnv();
-  adminClientSingleton = createClient2(url, secretKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-      detectSessionInUrl: false
-    }
-  });
-  return adminClientSingleton;
 }
 
 // lib/billing/state-machine.ts
@@ -18144,7 +18177,7 @@ function registerVerifyRoutes(app) {
 // server/review-mode.ts
 import crypto9 from "node:crypto";
 import { z as z21 } from "zod";
-import { createClient as createClient3 } from "@supabase/supabase-js";
+import { createClient as createClient4 } from "@supabase/supabase-js";
 
 // server/review-bi-sandbox.ts
 import crypto7 from "node:crypto";
@@ -21785,6 +21818,15 @@ function verifyReviewBearerToken(req) {
   }
 }
 var sandboxState = null;
+var MAX_DEMO_SANDBOXES = 40;
+var demoSandboxes = /* @__PURE__ */ new Map();
+var DEMO_ROLE_NAMES = {
+  owner: "Owner",
+  admin: "Admin",
+  analyst: "Analyst",
+  member: "Member",
+  viewer: "Viewer"
+};
 function nowIso(offsetMinutes = 0) {
   return new Date(Date.now() + offsetMinutes * 6e4).toISOString();
 }
@@ -23408,6 +23450,21 @@ function buildReviewSandbox(principal) {
   };
 }
 function getSandbox(principal) {
+  if (principal.scope === "demo") {
+    const existing = demoSandboxes.get(principal.tokenId);
+    if (existing) {
+      return existing;
+    }
+    if (demoSandboxes.size >= MAX_DEMO_SANDBOXES) {
+      const oldestKey = demoSandboxes.keys().next().value;
+      if (oldestKey) {
+        demoSandboxes.delete(oldestKey);
+      }
+    }
+    const fresh = buildReviewSandbox(principal);
+    demoSandboxes.set(principal.tokenId, fresh);
+    return fresh;
+  }
   if (!sandboxState) {
     sandboxState = buildReviewSandbox(principal);
   }
@@ -23658,7 +23715,11 @@ function registerReviewModeRoutes(app) {
   const demoLoginSchema = z21.object({
     fullName: z21.string().trim().min(2, "Enter your full name (at least 2 characters).").max(120, "Name must be 120 characters or fewer."),
     email: z21.string().trim().email("Enter a valid email address.").max(200, "Email address is too long.").transform((value) => value.toLowerCase()),
-    source: z21.string().trim().min(1).max(64).optional().default("interactive_demo")
+    source: z21.string().trim().min(1).max(64).optional().default("interactive_demo"),
+    acceptedSampleDataNotice: z21.boolean().optional().refine(
+      (val) => val !== false,
+      "Please confirm that this interactive demo displays sample data only before entering."
+    )
   });
   async function persistDemoLeadToSupabase(params) {
     const config = getSupabaseConfigStatus();
@@ -23702,7 +23763,7 @@ function registerReviewModeRoutes(app) {
         return { stored: false, target: null };
       }
       const publicEnv = getPublicSupabaseEnv();
-      const anonClient = createClient3(publicEnv.url, publicEnv.publishableKey, {
+      const anonClient = createClient4(publicEnv.url, publicEnv.publishableKey, {
         auth: {
           autoRefreshToken: false,
           persistSession: false,
@@ -23786,6 +23847,9 @@ function registerReviewModeRoutes(app) {
     try {
       if (method === "POST" && path2 === "/auth/logout") {
         revokedTokenIds.add(principal.tokenId);
+        if (principal.scope === "demo") {
+          demoSandboxes.delete(principal.tokenId);
+        }
         clearSandboxSessionCookie(req, res);
         res.status(200).json({ ok: true });
         return;
@@ -23841,6 +23905,153 @@ function registerReviewModeRoutes(app) {
           ws.description = body.description ?? ws.description;
         }
         res.status(200).json({ overview: buildOverviewSafe(state, ws?.organizationId ?? state.activeOrganizationId) });
+        return;
+      }
+      const wsMembersMatch = path2.match(/^\/workspaces\/([^/]+)\/members$/);
+      if (method === "POST" && wsMembersMatch) {
+        const ws = state.workspaces.find((w) => w.id === wsMembersMatch[1]);
+        const body = req.body;
+        const roleKey = body.roleKey && ["admin", "analyst", "member", "viewer"].includes(body.roleKey) ? body.roleKey : "member";
+        const orgMember = state.members.find((m) => m.userId === body.userId);
+        if (ws && orgMember) {
+          const existing = state.workspaceMembers.find(
+            (wm) => wm.workspaceId === ws.id && wm.userId === orgMember.userId
+          );
+          if (existing) {
+            existing.roleKey = roleKey;
+            existing.roleName = DEMO_ROLE_NAMES[roleKey] ?? "Member";
+          } else {
+            state.workspaceMembers.push({
+              id: crypto9.randomUUID(),
+              workspaceId: ws.id,
+              userId: orgMember.userId,
+              email: orgMember.email,
+              fullName: orgMember.fullName,
+              roleKey,
+              roleName: DEMO_ROLE_NAMES[roleKey] ?? "Member"
+            });
+          }
+        }
+        res.status(200).json(buildOverviewSafe(state, ws?.organizationId ?? state.activeOrganizationId));
+        return;
+      }
+      const wsMemberDeleteMatch = path2.match(/^\/workspaces\/([^/]+)\/members\/([^/]+)$/);
+      if (method === "DELETE" && wsMemberDeleteMatch) {
+        const ws = state.workspaces.find((w) => w.id === wsMemberDeleteMatch[1]);
+        state.workspaceMembers = state.workspaceMembers.filter(
+          (wm) => !(wm.workspaceId === wsMemberDeleteMatch[1] && wm.userId === wsMemberDeleteMatch[2])
+        );
+        res.status(200).json(buildOverviewSafe(state, ws?.organizationId ?? state.activeOrganizationId));
+        return;
+      }
+      const orgMemberMatch = path2.match(/^\/organizations\/([^/]+)\/members\/([^/]+)$/);
+      if (orgMemberMatch && method === "PATCH") {
+        const targetUserId = orgMemberMatch[2];
+        const body = req.body;
+        const roleKey = body.roleKey && ["owner", "admin", "analyst", "member", "viewer"].includes(body.roleKey) ? body.roleKey : null;
+        if (!roleKey || targetUserId === principal.userId) {
+          res.status(400).json({
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Cannot change your own role or assign an invalid role."
+            }
+          });
+          return;
+        }
+        const member = state.members.find((m) => m.userId === targetUserId);
+        if (member) {
+          member.roleKey = roleKey;
+          member.roleName = DEMO_ROLE_NAMES[roleKey] ?? "Member";
+        }
+        res.status(200).json(buildOverviewSafe(state, orgMemberMatch[1]));
+        return;
+      }
+      if (orgMemberMatch && method === "DELETE") {
+        const targetUserId = orgMemberMatch[2];
+        if (targetUserId === principal.userId) {
+          res.status(400).json({
+            error: { code: "VALIDATION_ERROR", message: "You cannot remove yourself from the organization." }
+          });
+          return;
+        }
+        state.members = state.members.filter((m) => m.userId !== targetUserId);
+        state.workspaceMembers = state.workspaceMembers.filter((wm) => wm.userId !== targetUserId);
+        res.status(200).json(buildOverviewSafe(state, orgMemberMatch[1]));
+        return;
+      }
+      const orgInviteMatch = path2.match(/^\/organizations\/([^/]+)\/invitations$/);
+      if (orgInviteMatch && method === "POST") {
+        const body = req.body;
+        const email = (body.email ?? "").trim().toLowerCase();
+        const roleKey = body.roleKey && ["admin", "analyst", "member", "viewer"].includes(body.roleKey) ? body.roleKey : "member";
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          res.status(400).json({
+            error: { code: "VALIDATION_ERROR", message: "Enter a valid email address to invite." }
+          });
+          return;
+        }
+        const now = nowIso();
+        const expiresAt = new Date(Date.now() + 7 * 864e5).toISOString();
+        const invId = crypto9.randomUUID();
+        state.invitations.unshift({
+          id: invId,
+          organizationId: orgInviteMatch[1],
+          workspaceId: body.workspaceId ?? null,
+          email,
+          roleKey,
+          roleName: DEMO_ROLE_NAMES[roleKey] ?? "Member",
+          status: "pending",
+          expiresAt,
+          createdAt: now
+        });
+        const proto = isHttpsReq(req) ? "https" : "http";
+        const host = req.get("host") || "one.slateai.dev";
+        const demoToken = `demo_${crypto9.randomBytes(12).toString("hex")}`;
+        res.status(201).json({
+          invitation: {
+            id: invId,
+            organization_id: orgInviteMatch[1],
+            workspace_id: body.workspaceId ?? null,
+            email,
+            role_key: roleKey,
+            status: "pending",
+            expires_at: expiresAt
+          },
+          inviteUrl: `${proto}://${host}/invite/${demoToken}`,
+          overview: buildOverviewSafe(state, orgInviteMatch[1])
+        });
+        return;
+      }
+      const revokeInviteMatch = path2.match(/^\/invitations\/([^/]+)$/);
+      if (revokeInviteMatch && method === "DELETE") {
+        state.invitations = state.invitations.filter((inv) => inv.id !== revokeInviteMatch[1]);
+        res.status(200).json(buildOverviewSafe(state, state.activeOrganizationId));
+        return;
+      }
+      const previewInviteMatch = path2.match(/^\/invitations\/preview\/([^/]+)$/);
+      if (previewInviteMatch && method === "GET") {
+        const activeOrg = state.organizations.find((o) => o.id === state.activeOrganizationId) ?? state.organizations[0];
+        res.status(200).json({
+          preview: {
+            organization_name: activeOrg.name,
+            workspace_name: state.workspaces[0]?.name ?? null,
+            role_name: "Member",
+            role_key: "member",
+            invited_email_masked: "demo***@slateai.demo",
+            status: "pending",
+            expires_at: new Date(Date.now() + 7 * 864e5).toISOString()
+          }
+        });
+        return;
+      }
+      if (method === "POST" && path2 === "/invitations/accept") {
+        res.status(200).json({
+          accepted: {
+            organization_id: state.activeOrganizationId,
+            workspace_id: state.activeWorkspaceId
+          },
+          session: buildReviewSessionBootstrap(principal)
+        });
         return;
       }
       const ccMatch = path2.match(/^\/organizations\/([^/]+)\/command-center$/);
@@ -23976,7 +24187,12 @@ function registerReviewModeRoutes(app) {
       const demoDataMatch = path2.match(/^\/organizations\/([^/]+)\/demo-data$/);
       if (demoDataMatch && (method === "POST" || method === "DELETE")) {
         if (method === "POST") {
-          sandboxState = buildReviewSandbox(principal);
+          const fresh = buildReviewSandbox(principal);
+          if (principal.scope === "demo") {
+            demoSandboxes.set(principal.tokenId, fresh);
+          } else {
+            sandboxState = fresh;
+          }
         }
         res.status(200).json(buildCommandCenterSafe(getSandbox(principal), demoDataMatch[1], state.activeWorkspaceId));
         return;
@@ -25094,7 +25310,13 @@ function registerReviewModeRoutes(app) {
         });
         if (handled) return;
       }
-      next();
+      res.status(404).json({
+        error: {
+          code: "SANDBOX_ROUTE_NOT_AVAILABLE",
+          message: "This action is not available inside the isolated interactive demo session."
+        }
+      });
+      return;
     } catch (err) {
       res.status(500).json({
         error: {
@@ -25128,10 +25350,20 @@ var sendOtpSchema = z22.object({
 });
 var verifyOtpSchema = z22.object({
   email: z22.string().trim().email("Enter a valid email address.").transform((v) => v.toLowerCase()),
-  token: z22.string().trim().regex(/^\d{6,8}$/, "Enter the 6-digit verification code sent to your email."),
+  token: z22.string().trim().regex(/^\d{6,8}$/, "Enter the verification code sent to your email."),
   fullName: z22.string().trim().min(2).max(120).optional(),
-  intent: z22.enum(["login", "signup"]).default("login")
+  intent: z22.enum(["login", "signup"]).default("login"),
+  next: z22.string().trim().max(500).optional()
 });
+function buildDefaultOwnerOrgName(fullName, email) {
+  const cleanName = (fullName ?? "").trim();
+  if (cleanName.length >= 2) {
+    return `${cleanName}'s Organization`.slice(0, 110);
+  }
+  const localPart = email.split("@")[0]?.replace(/[^a-zA-Z0-9]+/g, " ").trim() || "Slate";
+  const title = localPart.charAt(0).toUpperCase() + localPart.slice(1);
+  return `${title} Organization`.slice(0, 110);
+}
 var createTaskSchema = z22.object({
   workspaceId: z22.string().uuid(),
   title: z22.string().trim().min(2, "Task title is required.").max(180),
@@ -25398,7 +25630,9 @@ function createApiApp() {
             publicMessage: "This verification link is missing its security token or has already been used."
           });
         }
-        const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+        clearSandboxSessionCookie(req, res);
+        const authedClient = sessionAccessToken ? createTokenScopedSupabaseClient(sessionAccessToken) : supabase;
+        const bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
         res.status(200).json({
           session: {
             ...bootstrap,
@@ -25505,6 +25739,9 @@ function createApiApp() {
         });
       }
       const requiresEmailVerification = !data.session;
+      if (data.session) {
+        clearSandboxSessionCookie(req, res);
+      }
       const bootstrap = data.session ? {
         ...await buildSessionBootstrap(supabase, isGoogleOAuthConfigured()),
         demoAccessEnabled: isDemoAccessEnabled(),
@@ -25545,7 +25782,9 @@ function createApiApp() {
           publicMessage: isUnconfirmed ? "Your email address is not verified yet. Open the confirmation link in your inbox or resend the verification email below." : "Invalid email address or password."
         });
       }
-      const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      clearSandboxSessionCookie(req, res);
+      const authedClient = data.session?.access_token ? createTokenScopedSupabaseClient(data.session.access_token) : supabase;
+      const bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
       res.status(200).json({
         ...bootstrap,
         accessToken: data.session?.access_token ?? null,
@@ -25601,7 +25840,7 @@ function createApiApp() {
       res.status(200).json({
         ok: true,
         email: input.email,
-        message: `We sent a 6-digit verification code to ${input.email}.`
+        message: `We sent a verification code to ${input.email}.`
       });
     } catch (err) {
       sendApiError(res, err);
@@ -25627,7 +25866,7 @@ function createApiApp() {
         }
         lastError = error;
       }
-      if (lastError || !verifiedData?.session) {
+      if (lastError || !verifiedData?.session?.access_token || !verifiedData.user?.id) {
         const msg = lastError?.message ?? "";
         if (lastError?.status === 429 || /rate limit/i.test(msg)) {
           throw new SupabaseFoundationError({
@@ -25643,15 +25882,69 @@ function createApiApp() {
           publicMessage: "That verification code is invalid or has expired. Request a fresh code and try again."
         });
       }
-      if (input.fullName && verifiedData.user?.id) {
-        await supabase.auth.updateUser({ data: { full_name: input.fullName } }).catch(() => {
+      const accessToken = verifiedData.session.access_token;
+      const userId = verifiedData.user.id;
+      const resolvedEmail = verifiedData.user.email ?? input.email;
+      const metaFullName = typeof verifiedData.user.user_metadata?.full_name === "string" ? verifiedData.user.user_metadata.full_name.trim() : void 0;
+      const effectiveFullName = input.fullName || metaFullName;
+      const authedClient = createTokenScopedSupabaseClient(accessToken);
+      if (input.fullName) {
+        await authedClient.auth.updateUser({ data: { full_name: input.fullName } }).catch(() => {
         });
-        await supabase.from("profiles").update({ full_name: input.fullName }).eq("id", verifiedData.user.id);
       }
-      const bootstrap = await buildSessionBootstrap(supabase, isGoogleOAuthConfigured());
+      if (getSupabaseConfigStatus().adminReady) {
+        try {
+          const adminClient = createAdminSupabaseClient();
+          const { data: existingProfile } = await adminClient.from("profiles").select("id, full_name").eq("id", userId).maybeSingle();
+          if (!existingProfile) {
+            await adminClient.from("profiles").insert({
+              id: userId,
+              email: resolvedEmail,
+              full_name: effectiveFullName ?? null
+            });
+          } else if (effectiveFullName && existingProfile.full_name !== effectiveFullName) {
+            await adminClient.from("profiles").update({ full_name: effectiveFullName }).eq("id", userId);
+          }
+        } catch {
+        }
+      } else if (effectiveFullName) {
+        await authedClient.from("profiles").update({ full_name: effectiveFullName }).eq("id", userId);
+      }
+      clearSandboxSessionCookie(req, res);
+      let bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
+      const isJoiningViaInvite = Boolean(input.next && input.next.startsWith("/invite/"));
+      let hasPendingInvitation = isJoiningViaInvite;
+      if (!hasPendingInvitation && bootstrap.authenticated && bootstrap.organizations.length === 0 && getSupabaseConfigStatus().adminReady) {
+        try {
+          const adminClient = createAdminSupabaseClient();
+          const { data: pendingInvite } = await adminClient.from("invitations").select("id").ilike("email", resolvedEmail).eq("status", "pending").gt("expires_at", (/* @__PURE__ */ new Date()).toISOString()).limit(1).maybeSingle();
+          if (pendingInvite) {
+            hasPendingInvitation = true;
+          }
+        } catch {
+        }
+      }
+      if (bootstrap.authenticated && bootstrap.organizations.length === 0 && !hasPendingInvitation) {
+        try {
+          const defaultOrgName = buildDefaultOwnerOrgName(
+            effectiveFullName ?? bootstrap.user?.fullName,
+            resolvedEmail
+          );
+          const { error: provisionErr } = await authedClient.rpc("create_organization_with_owner", {
+            p_name: defaultOrgName,
+            p_slug: slugifyName(defaultOrgName),
+            p_account_type: "business",
+            p_workspace_name: "General"
+          });
+          if (!provisionErr) {
+            bootstrap = await buildSessionBootstrap(authedClient, isGoogleOAuthConfigured());
+          }
+        } catch {
+        }
+      }
       res.status(200).json({
         ...bootstrap,
-        accessToken: verifiedData.session.access_token ?? null,
+        accessToken,
         demoAccessEnabled: isDemoAccessEnabled(),
         isDemoSession: false
       });
@@ -25661,6 +25954,7 @@ function createApiApp() {
   });
   app.post("/api/auth/logout", requireSupabaseConfigured, async (req, res) => {
     try {
+      clearSandboxSessionCookie(req, res);
       const supabase = createSupabaseForExpress(req, res);
       await supabase.auth.signOut();
       res.status(200).json({ ok: true });
@@ -26025,6 +26319,7 @@ function createApiApp() {
             message: "Workspace not found."
           });
         }
+        await requireOrganizationPermission(supabase, ws.organization_id, "workspace.manage");
         const { error } = await supabase.rpc("manage_workspace_member", {
           p_workspace_id: workspaceId,
           p_target_user_id: input.userId,
@@ -26055,6 +26350,7 @@ function createApiApp() {
             message: "Workspace not found."
           });
         }
+        await requireOrganizationPermission(supabase, ws.organization_id, "workspace.manage");
         const { error } = await supabase.rpc("remove_workspace_member", {
           p_workspace_id: workspaceId,
           p_target_user_id: targetUserId
@@ -26075,7 +26371,18 @@ function createApiApp() {
         const orgId = assertValidUuid(req.params.orgId, "organization");
         const input = parseBody(createInvitationSchema, req.body);
         const supabase = createSupabaseForExpress(req, res);
-        await requireOrganizationAccess(supabase, { organizationId: orgId }, ["owner", "admin"]);
+        const access = await requireOrganizationAccess(supabase, { organizationId: orgId }, [
+          "owner",
+          "admin"
+        ]);
+        await requireOrganizationPermission(supabase, orgId, "members.invite");
+        if (access.membership.roleKey !== "owner" && input.roleKey === "admin") {
+          throw new SupabaseFoundationError({
+            code: "FORBIDDEN",
+            message: "Only organization owners can invite administrators.",
+            publicMessage: "Only organization owners can invite administrators."
+          });
+        }
         const rawToken = crypto10.randomBytes(32).toString("hex");
         const tokenHash = crypto10.createHash("sha256").update(rawToken).digest("hex");
         const { data, error } = await supabase.rpc("create_organization_invitation", {
@@ -26118,6 +26425,7 @@ function createApiApp() {
             message: "Invitation not found."
           });
         }
+        await requireOrganizationPermission(supabase, inv.organization_id, "members.invite");
         const { error } = await supabase.rpc("revoke_organization_invitation", {
           p_invitation_id: invitationId
         });

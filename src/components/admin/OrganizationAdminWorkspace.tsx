@@ -12,7 +12,7 @@
  * - Organization Audit History
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Building2,
@@ -138,6 +138,7 @@ export function OrganizationAdminWorkspace({
   onSelectWorkspace: (workspaceId: string) => Promise<void>;
 }) {
   const [activeTab, setActiveTab] = useState<OrgAdminTab>(initialTab);
+  const tabBarRef = useRef<HTMLDivElement | null>(null);
   const [data, setData] = useState<OrgAdminPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -443,7 +444,10 @@ export function OrganizationAdminWorkspace({
       )}
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800">
+      <div
+        ref={tabBarRef}
+        className="flex scroll-mt-20 items-center gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800"
+      >
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -451,7 +455,18 @@ export function OrganizationAdminWorkspace({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={(event) => {
+                setActiveTab(tab.id);
+                event.currentTarget.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'nearest',
+                  inline: 'center',
+                });
+                tabBarRef.current?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'nearest',
+                });
+              }}
               className={`relative inline-flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-xs font-medium transition-colors ${
                 active
                   ? 'text-zinc-950 dark:text-zinc-50'

@@ -16,7 +16,11 @@ export interface InteractiveDemoPanelProps {
   loading: boolean;
   error: string | null;
   onBack: () => void;
-  onSubmit: (payload: { fullName: string; email: string }) => Promise<void> | void;
+  onSubmit: (payload: {
+    fullName: string;
+    email: string;
+    acceptedSampleDataNotice: boolean;
+  }) => Promise<void> | void;
 }
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -32,8 +36,9 @@ export function InteractiveDemoPanel({
 }: InteractiveDemoPanelProps) {
   const [fullName, setFullName] = useState(initialFullName);
   const [email, setEmail] = useState(initialEmail);
+  const [acceptedSampleDataNotice, setAcceptedSampleDataNotice] = useState(true);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [invalidField, setInvalidField] = useState<'name' | 'email' | null>(null);
+  const [invalidField, setInvalidField] = useState<'name' | 'email' | 'consent' | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -68,8 +73,19 @@ export function InteractiveDemoPanel({
       setLocalError('Please enter a valid email address.');
       return;
     }
+    if (!acceptedSampleDataNotice) {
+      setInvalidField('consent');
+      setLocalError(
+        'Please check the confirmation box acknowledging that this interactive demo displays sample data only.',
+      );
+      return;
+    }
 
-    await onSubmit({ fullName: trimmedName, email: trimmedEmail });
+    await onSubmit({
+      fullName: trimmedName,
+      email: trimmedEmail,
+      acceptedSampleDataNotice: true,
+    });
   };
 
   return (
@@ -77,7 +93,7 @@ export function InteractiveDemoPanel({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B6E10]">
           <Play className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Instant sandbox access · No verification required</span>
+          <span>Isolated sample sandbox · No verification required</span>
         </span>
       </div>
 
@@ -103,7 +119,7 @@ export function InteractiveDemoPanel({
               }
             }}
             placeholder="Alex Rivera"
-            className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 disabled:opacity-60 ${
+            className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 disabled:opacity-60 ${
               invalidField === 'name'
                 ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
                 : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
@@ -131,7 +147,7 @@ export function InteractiveDemoPanel({
               }
             }}
             placeholder="alex@company.com"
-            className={`h-11 w-full rounded-lg border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 disabled:opacity-60 ${
+            className={`h-11 w-full rounded-lg border bg-white px-3.5 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 disabled:opacity-60 ${
               invalidField === 'email'
                 ? 'border-red-400 focus:border-red-600 focus:ring-red-500/20'
                 : 'border-slate-300 focus:border-slate-900 focus:ring-[#86BC25]/25'
@@ -139,13 +155,42 @@ export function InteractiveDemoPanel({
           />
         </div>
 
+        <label
+          htmlFor="demo-sample-data-consent"
+          className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-xs leading-relaxed transition-colors ${
+            invalidField === 'consent'
+              ? 'border-red-300 bg-red-50/70 text-red-900'
+              : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-slate-300'
+          }`}
+        >
+          <input
+            id="demo-sample-data-consent"
+            type="checkbox"
+            checked={acceptedSampleDataNotice}
+            disabled={loading}
+            onChange={(e) => {
+              setAcceptedSampleDataNotice(e.target.checked);
+              if (invalidField === 'consent') {
+                setInvalidField(null);
+                setLocalError(null);
+              }
+            }}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-[#86BC25] focus:ring-2 focus:ring-[#86BC25]/35"
+          />
+          <span>
+            <strong className="font-medium text-slate-900">Sample data confirmation:</strong> I
+            understand this interactive demo displays sample data only so I can explore how Slate AI
+            works, and does not access live workspace records.
+          </span>
+        </label>
+
         {displayedError && (
           <FeedbackBanner surface="light" variant="error" message={displayedError} />
         )}
 
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || !acceptedSampleDataNotice}
           className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86BC25] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
         >
           {loading ? (

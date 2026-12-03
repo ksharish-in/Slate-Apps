@@ -401,7 +401,7 @@ export function AppHeader({
                   type="button"
                   onClick={() => {
                     setOpenMenu(null);
-                    onNavigate('/command-center/settings');
+                    onNavigate('/command-center/settings?tab=workspaces');
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/60"
                 >
@@ -536,7 +536,7 @@ export function AppHeader({
                     type="button"
                     onClick={() => {
                       setOpenMenu(null);
-                      onNavigate('/command-center/settings');
+                      onNavigate('/command-center/settings?tab=workspaces');
                     }}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/60"
                   >
@@ -677,16 +677,22 @@ export function AppHeader({
                           setOpenMenu(null);
                           if (isUnread) void onMarkNotificationRead(n.id);
                           const moduleRoutes: Record<string, string> = {
+                            core: '/command-center',
+                            agents: '/command-center/agents',
                             vault: '/command-center/vault',
                             scout: '/command-center/scout',
                             signal: '/command-center/signal',
                             pulse: '/command-center/pulse',
                             flow: '/command-center/flow',
                             verify: '/command-center/approvals',
+                            approvals: '/command-center/approvals',
                             tasks: '/command-center/tasks',
+                            reports: '/command-center/reports',
+                            billing: '/command-center/billing',
+                            settings: '/command-center/settings?tab=members',
                           };
-                          const target = moduleRoutes[n.module];
-                          if (target) onNavigate(target);
+                          const target = moduleRoutes[n.module] ?? '/command-center';
+                          onNavigate(target);
                         }}
                         className={`flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-800/60 ${
                           isUnread ? 'bg-zinc-50/60 dark:bg-zinc-900/60' : ''
@@ -808,7 +814,7 @@ export function AppHeader({
                   type="button"
                   onClick={() => {
                     setOpenMenu(null);
-                    onNavigate('/command-center/settings');
+                    onNavigate('/command-center/settings?tab=members');
                   }}
                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-800/60"
                 >
@@ -847,7 +853,7 @@ export function AppHeader({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search documents, alerts, workflows, modules..."
               aria-label="Global workspace search"
-              className="h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-8 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-[#86BC25] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#86BC25]/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
+              className="h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 pl-8 pr-8 text-base sm:text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-[#86BC25] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#86BC25]/20 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-950"
             />
             {searchQuery && (
               <button

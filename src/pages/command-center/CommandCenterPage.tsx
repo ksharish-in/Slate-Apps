@@ -35,7 +35,7 @@ import { AccessRestrictedView, SectionView } from '../../components/command-cent
 
 export function CommandCenterPage() {
   const { session, applySession, logout, hasPermission } = useAuth();
-  const { pathname, navigate } = useRouter();
+  const { pathname, searchParams, hash, navigationId, navigate } = useRouter();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [overview, setOverview] = useState<OrganizationOverviewPayload | null>(null);
@@ -91,6 +91,28 @@ export function CommandCenterPage() {
       void loadWorkspaceBundle(activeOrg.id, activeWorkspace?.id ?? null);
     }
   }, [activeOrg?.id, activeWorkspace?.id, loadWorkspaceBundle]);
+
+  // Smoothly scroll to the requested section anchor or top of page on route/section transitions
+  // (Ask Slate handles its own default smooth navigation straight to the prompt input entry point)
+  useEffect(() => {
+    if (activeRoute.id === 'ask-slate') {
+      return;
+    }
+    if (hash) {
+      const targetId = decodeURIComponent(hash.slice(1));
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 110);
+      return () => window.clearTimeout(timer);
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeRoute.id, hash, navigationId]);
 
   const handleSwitchOrganization = async (orgId: string) => {
     setSwitchingContext(true);
@@ -266,6 +288,28 @@ export function CommandCenterPage() {
 
         <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
           <div className="min-w-0 space-y-6">
+            {session.isDemoSession && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#86BC25]/35 bg-[#86BC25]/10 px-4 py-2.5 text-xs text-zinc-800 dark:border-[#86BC25]/30 dark:bg-[#86BC25]/10 dark:text-zinc-200"
+              >
+                <p className="leading-relaxed">
+                  <strong className="font-semibold text-[#3F5D0D] dark:text-[#A4D844]">
+                    Interactive Demo Session (Sample Data Only):
+                  </strong>{' '}
+                  You are exploring Slate AI with isolated sample enterprise data. No live
+                  organization records are loaded or modified.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="inline-flex h-7 shrink-0 items-center rounded-md border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+                >
+                  Exit demo &amp; Sign in
+                </button>
+              </div>
+            )}
+
             {error && <FeedbackBanner variant="error" message={error} />}
 
             {commandData?.migrationPending && (
@@ -303,6 +347,8 @@ export function CommandCenterPage() {
                     workspace={activeWorkspace}
                     allowDevDemoSeed={commandData.allowDevDemoSeed}
                     canManageOrg={canManageOrg}
+                    canInvite={canInvite}
+                    canCreateTask={canCreateTask}
                     seedingDemo={seedingDemo}
                     onSeedDemo={handleSeedDemo}
                     onNavigate={(path) => navigate(path)}
@@ -397,6 +443,8 @@ export function CommandCenterPage() {
             ) : (
               <SectionView
                 route={activeRoute}
+                requestedTab={searchParams.get('tab')}
+                navigationId={navigationId}
                 organizationId={activeOrg.id}
                 organizationName={activeOrg.name}
                 workspaceId={activeWorkspace?.id ?? null}
