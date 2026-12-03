@@ -122,6 +122,23 @@ function toGeminiContents(messages: ReadonlyArray<AiConversationMessage>): Conte
   return contents;
 }
 
+/**
+ * Returns the live Gemini API key ONLY when customer-facing AI billing is explicitly
+ * opted in via `SLATE_ENABLE_CUSTOMER_GEMINI_API="true"` on the server.
+ * Prevents developer / AI Studio `GEMINI_API_KEY` credentials from ever being consumed
+ * by customer dashboard usage by default.
+ */
+export function getLiveGeminiApiKey(): string | null {
+  if (process.env.SLATE_ENABLE_CUSTOMER_GEMINI_API?.trim().toLowerCase() !== 'true') {
+    return null;
+  }
+  const raw = process.env.GEMINI_API_KEY?.trim();
+  if (!raw || raw === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return raw;
+}
+
 export class GeminiAiProvider implements AiProvider {
   public readonly id = 'gemini' as const;
   public readonly displayName = 'Google Gemini';
@@ -138,11 +155,7 @@ export class GeminiAiProvider implements AiProvider {
   }
 
   private getApiKey(): string | null {
-    const raw = process.env.GEMINI_API_KEY?.trim();
-    if (!raw || raw === 'MY_GEMINI_API_KEY') {
-      return null;
-    }
-    return raw;
+    return getLiveGeminiApiKey();
   }
 
   public isConfigured(): boolean {
@@ -165,9 +178,9 @@ export class GeminiAiProvider implements AiProvider {
     if (!apiKey) {
       throw new AiCoreError({
         code: 'AI_NOT_CONFIGURED',
-        message: 'GEMINI_API_KEY is not configured on the server.',
+        message: 'Live external Gemini API usage is disabled for customer dashboard requests.',
         publicMessage:
-          'Google Gemini is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets to enable Ask Slate.',
+          'Live external AI API calls are disabled on this deployment so no paid API tokens are consumed.',
       });
     }
 

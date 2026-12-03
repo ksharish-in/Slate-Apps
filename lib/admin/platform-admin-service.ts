@@ -9,6 +9,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { getLiveGeminiApiKey } from '../ai/providers/gemini';
 import { isMigrationPendingError } from '../bi/usage';
 import { getPaymentProviderStatus } from '../billing/providers';
 import { writeBillingAuditLog } from '../billing/service';
@@ -295,9 +296,7 @@ export async function loadPlatformAdminWorkspace(
   };
 
   const payStatus = getPaymentProviderStatus();
-  const geminiConfigured = Boolean(
-    process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',
-  );
+  const geminiConfigured = getLiveGeminiApiKey() !== null;
 
   const systemHealth: PlatformHealthComponent[] = [
     {
@@ -319,8 +318,8 @@ export async function loadPlatformAdminWorkspace(
       status: geminiConfigured ? 'healthy' : 'unconfigured',
       latencyMs: null,
       detail: geminiConfigured
-        ? 'Server-side GEMINI_API_KEY active.'
-        : 'GEMINI_API_KEY is not configured in server environment.',
+        ? 'Live customer Gemini API enabled on server.'
+        : 'Live external Gemini API disabled for customer dashboard usage (zero token spend).',
       checkedAt: nowIso,
     },
     {

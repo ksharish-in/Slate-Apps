@@ -13,6 +13,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { GoogleGenAI } from '@google/genai';
+import { getLiveGeminiApiKey } from '../ai/providers/gemini';
 import type {
   ScoutCitation,
   ScoutCompetitorMatrixRow,
@@ -392,8 +393,7 @@ export async function fetchAuthorizedFeedSource(params: {
 }
 
 export function isGeminiSearchGroundingConfigured(): boolean {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
+  return getLiveGeminiApiKey() !== null;
 }
 
 /**
@@ -408,14 +408,14 @@ export async function runGeminiSearchGrounding(params: {
   competitors: string[];
   maxFindings?: number;
 }): Promise<ExternalProviderExecutionResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = getLiveGeminiApiKey();
+  if (!apiKey) {
     return {
       provider: 'gemini_search_grounding',
       status: 'unconfigured',
       items: [],
       message:
-        'Google Search Grounding requires GEMINI_API_KEY in server secrets. Configure GEMINI_API_KEY or add an authorized RSS/JSON source to run live research without fabricating findings.',
+        'Live external AI web search is disabled on this server so no paid API tokens are consumed. Add an authorized RSS/JSON source to run live research without AI API usage.',
       tokensUsed: 0,
       estimatedCostUsd: 0,
     };

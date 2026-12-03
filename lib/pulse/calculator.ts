@@ -12,6 +12,7 @@
 
 import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
+import { getLiveGeminiApiKey } from '../ai/providers/gemini';
 import type {
   PulseCalculationReference,
   PulseCategoryBreakdownItem,
@@ -697,8 +698,8 @@ export async function answerNaturalLanguageAnalytics(params: {
     })
     .join('\n\n');
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (params.allowGeminiNarration !== false && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
+  const apiKey = getLiveGeminiApiKey();
+  if (params.allowGeminiNarration !== false && apiKey) {
     try {
       const ai = new GoogleGenAI({
         apiKey,

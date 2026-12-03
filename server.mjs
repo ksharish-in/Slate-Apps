@@ -2089,6 +2089,16 @@ ${att.textContent}
   }
   return contents;
 }
+function getLiveGeminiApiKey() {
+  if (process.env.SLATE_ENABLE_CUSTOMER_GEMINI_API?.trim().toLowerCase() !== "true") {
+    return null;
+  }
+  const raw = process.env.GEMINI_API_KEY?.trim();
+  if (!raw || raw === "MY_GEMINI_API_KEY") {
+    return null;
+  }
+  return raw;
+}
 var GeminiAiProvider = class {
   constructor(modelRegistry = defaultModelRegistry) {
     this.id = "gemini";
@@ -2101,11 +2111,7 @@ var GeminiAiProvider = class {
     this.modelRegistry = modelRegistry;
   }
   getApiKey() {
-    const raw = process.env.GEMINI_API_KEY?.trim();
-    if (!raw || raw === "MY_GEMINI_API_KEY") {
-      return null;
-    }
-    return raw;
+    return getLiveGeminiApiKey();
   }
   isConfigured() {
     return this.getApiKey() !== null;
@@ -2125,8 +2131,8 @@ var GeminiAiProvider = class {
     if (!apiKey) {
       throw new AiCoreError({
         code: "AI_NOT_CONFIGURED",
-        message: "GEMINI_API_KEY is not configured on the server.",
-        publicMessage: "Google Gemini is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets to enable Ask Slate."
+        message: "Live external Gemini API usage is disabled for customer dashboard requests.",
+        publicMessage: "Live external AI API calls are disabled on this deployment so no paid API tokens are consumed."
       });
     }
     if (!this.client || this.cachedKey !== apiKey) {
@@ -14028,9 +14034,7 @@ async function loadPlatformAdminWorkspace(admin) {
     totalWorkflowRuns30d: organizations.reduce((acc, o) => acc + o.workflowRunsCount, 0)
   };
   const payStatus = getPaymentProviderStatus();
-  const geminiConfigured = Boolean(
-    process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY !== "MY_GEMINI_API_KEY"
-  );
+  const geminiConfigured = getLiveGeminiApiKey() !== null;
   const systemHealth = [
     {
       key: "supabase_db",
@@ -14045,7 +14049,7 @@ async function loadPlatformAdminWorkspace(admin) {
       name: "Google Gemini AI Provider",
       status: geminiConfigured ? "healthy" : "unconfigured",
       latencyMs: null,
-      detail: geminiConfigured ? "Server-side GEMINI_API_KEY active." : "GEMINI_API_KEY is not configured in server environment.",
+      detail: geminiConfigured ? "Live customer Gemini API enabled on server." : "Live external Gemini API disabled for customer dashboard usage (zero token spend).",
       checkedAt: nowIso2
     },
     {
@@ -14935,8 +14939,8 @@ async function answerNaturalLanguageAnalytics(params) {
     const maStr = t.movingAverage3 !== null ? `; 3-period avg: ${formatPulseValue(t.movingAverage3, t.unit)}` : "";
     return `**${t.kpiName}** (${latestPeriod}): **${t.latestFormatted}**${deltaStr}${maStr} \u2014 computed from *${t.datasetName}* (${t.series[t.series.length - 1]?.rowCount ?? 0} validated rows).`;
   }).join("\n\n");
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (params.allowGeminiNarration !== false && apiKey && apiKey !== "MY_GEMINI_API_KEY") {
+  const apiKey = getLiveGeminiApiKey();
+  if (params.allowGeminiNarration !== false && apiKey) {
     try {
       const ai = new GoogleGenAI2({
         apiKey,
@@ -15910,17 +15914,16 @@ async function fetchAuthorizedFeedSource(params) {
   }
 }
 function isGeminiSearchGroundingConfigured() {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  return Boolean(key && key !== "MY_GEMINI_API_KEY");
+  return getLiveGeminiApiKey() !== null;
 }
 async function runGeminiSearchGrounding(params) {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  const apiKey = getLiveGeminiApiKey();
+  if (!apiKey) {
     return {
       provider: "gemini_search_grounding",
       status: "unconfigured",
       items: [],
-      message: "Google Search Grounding requires GEMINI_API_KEY in server secrets. Configure GEMINI_API_KEY or add an authorized RSS/JSON source to run live research without fabricating findings.",
+      message: "Live external AI web search is disabled on this server so no paid API tokens are consumed. Add an authorized RSS/JSON source to run live research without AI API usage.",
       tokensUsed: 0,
       estimatedCostUsd: 0
     };
@@ -16851,8 +16854,8 @@ async function generateAiSignalObservation(params) {
   const alertLines = params.recentRuleAlerts.slice(0, 8).map(
     (a) => `- [${a.priority}/${a.status}] ${a.title}: ${a.observedValue ?? ""} vs ${a.thresholdDisplay ?? ""}`
   );
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (apiKey && apiKey !== "MY_GEMINI_API_KEY") {
+  const apiKey = getLiveGeminiApiKey();
+  if (apiKey) {
     try {
       const ai = new GoogleGenAI4({
         apiKey,

@@ -9,6 +9,7 @@
  */
 
 import { GoogleGenAI } from '@google/genai';
+import { getLiveGeminiApiKey } from '../ai/providers/gemini';
 import type {
   SignalAlertRecord,
   SignalEventRecord,
@@ -205,8 +206,8 @@ export async function generateAiSignalObservation(params: {
     (a) => `- [${a.priority}/${a.status}] ${a.title}: ${a.observedValue ?? ''} vs ${a.thresholdDisplay ?? ''}`,
   );
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
+  const apiKey = getLiveGeminiApiKey();
+  if (apiKey) {
     try {
       const ai = new GoogleGenAI({
         apiKey,

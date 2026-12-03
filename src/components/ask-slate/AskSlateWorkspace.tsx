@@ -1251,9 +1251,9 @@ export function AskSlateWorkspace({
 
       {!loadingInit && status && !providerReady && (
         <FeedbackBanner
-          variant="warning"
-          title="Gemini AI provider not configured on server"
-          message="Set GEMINI_API_KEY in the server runtime environment to enable live Ask Slate responses. Slate AI never exposes or requests AI credentials in the browser."
+          variant="info"
+          title="External AI API calls are disabled on this workspace"
+          message="Live external AI model calls are currently turned off on the server so no paid API keys or tokens are consumed by dashboard sessions."
         />
       )}
 
